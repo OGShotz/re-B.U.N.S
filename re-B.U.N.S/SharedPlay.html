@@ -36,9 +36,10 @@
   <textarea id="outgoing" rows="2" readonly spellcheck="false"></textarea>
   <div class="steps"><button id="copy" disabled>Copy code</button></div>
   <details>
-    <summary>Relay settings</summary>
-    <p>If a direct connection fails, both players can enter the same TURN server details and start a new session.</p>
-    <label for="turn">TURN server URL</label><input id="turn" placeholder="turns:relay.example.net:5349">
+    <summary>Advanced connection settings</summary>
+    <p>Leave these fields blank to connect directly. If your networks block a direct connection, a relay can carry the game stream and controls between you.</p>
+    <p>If you have a TURN relay service, enter the details it gave you on both PCs, then create a new invite and reply.</p>
+    <label for="turn">Relay address (TURN URL)</label><input id="turn" placeholder="turns:relay.example.net:5349" spellcheck="false">
     <label for="relayUser">Username</label><input id="relayUser" autocomplete="off">
     <label for="relayPassword">Password</label><input id="relayPassword" type="password" autocomplete="off">
   </details>
@@ -118,7 +119,7 @@
     const relay = el("turn").value.trim();
     if (relay) {
       if (!/^turns?:[^\s@?#]+(?:\?transport=(udp|tcp))?$/i.test(relay))
-        throw new Error("Enter a TURN URL such as turns:relay.example.net:5349.");
+        throw new Error("Use the address from your relay service. It should start with turn: or turns:.");
       servers.push({ urls: relay, username: el("relayUser").value, credential: el("relayPassword").value });
     }
     return servers;
@@ -154,7 +155,7 @@
           }, 10000);
           break;
         case "failed":
-          stop("Could not connect. Check both networks or use a TURN relay, then start a new session.");
+          stop("Could not connect. Try a new invite and reply. If it keeps failing, see Advanced connection settings.");
           break;
       }
     };
