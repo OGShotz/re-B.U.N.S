@@ -537,6 +537,17 @@ public partial class MainWindow : Window
     }
 
     // ================= play.xbox window =================
+    SharedPlayWindow _sharedPlay;
+
+    void SharedPlay_Click(object sender, RoutedEventArgs e)
+    {
+        if (_sharedPlay != null) { _sharedPlay.Activate(); return; }
+        var window = new SharedPlayWindow(_engine) { Owner = this };
+        window.Closed += (_, _) => _sharedPlay = null;
+        _sharedPlay = window;
+        window.Show();
+    }
+
     void PlayXbox_Click(object sender, RoutedEventArgs e)
     {
         bool fresh = PlayWindow.Current == null;

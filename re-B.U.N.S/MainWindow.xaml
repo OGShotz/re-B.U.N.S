@@ -49,6 +49,7 @@
                             </StackPanel>
                         </Border>
                         <Button x:Name="DriverBtn" Content="✓ ViGEmBus Ready" Click="DriverBtn_Click" FontSize="11.5" Padding="8,4" Margin="0,2,6,2"/>
+                        <Button Content="Shared Play" Click="SharedPlay_Click" FontSize="11.5" Padding="8,4" Margin="0,2,6,2"/>
                         <Button x:Name="UpdateBtn" Content="⟳ Check Updates" Click="UpdateBtn_Click" FontSize="11.5" Padding="8,4" Margin="0,2,6,2"/>
                         <ComboBox x:Name="LanguageCombo" SelectionChanged="LanguageCombo_SelectionChanged" Width="125" Margin="0,2,6,2" VerticalAlignment="Center" FontSize="11" FontWeight="Bold" ToolTip="Select Language"/>
                         <Border x:Name="StatusPill" CornerRadius="4" Padding="10,5" Background="#3B1D47" BorderBrush="#754A84" BorderThickness="1" Margin="0,2,6,2" VerticalAlignment="Center">

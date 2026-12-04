@@ -186,6 +186,10 @@ public sealed class Engine : IDisposable
     public ControllerType ControllerType { get; set; } = ControllerType.Xbox;
 
     public PadSnapshot Snapshot;
+    volatile SharedPadInput _sharedInput;
+
+    internal void ReceiveSharedInput(SharedPadInput input) => _sharedInput = input;
+    internal void ClearSharedInput() => _sharedInput = null;
 
     public bool IsRawDown(int code) => code > 0 && code < InputNames.Max && (_rawDown[code] || _down[code]);
 
@@ -892,6 +896,7 @@ public sealed class Engine : IDisposable
                     }
                 }
 
+                if (active) _sharedInput?.Merge(Environment.TickCount64, ref btnMask, ref lt, ref rt, ref lx, ref ly, ref rx, ref ry);
                 Submit(btnMask, lt, rt, lx, ly, rx, ry);
             }
         }

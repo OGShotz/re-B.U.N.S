@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; base-uri 'none'; form-action 'none'">
+<title>Shared Play</title>
+<style>
+  :root { color-scheme: dark; font: 15px/1.5 "Segoe UI", sans-serif; color: #f1eef6; background: #17121e }
+  body { max-width: 1050px; margin: auto; padding: 24px }
+  h1 { font-size: 24px; margin: 0 0 6px }
+  p { margin: 8px 0 }
+  .steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 }
+  button, input, textarea { font: inherit; padding: 7px 10px; color: inherit; background: #2c2337; border: 1px solid #7b638b; border-radius: 5px }
+  button { cursor: pointer }
+  button:disabled { opacity: .5; cursor: default }
+  button.primary { background: #416a58; border-color: #76b496 }
+  label { display: block; margin: 8px 0 3px }
+  textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 58px }
+  #status { color: #c9e7d3; min-height: 1.5em }
+  video { width: 100%; max-height: 73vh; background: #000; display: block }
+  [hidden] { display: none !important }
+</style>
+<h1>Shared Play</h1>
+<p>Play one character together. The host shares the game window, and both players use the same controller in the game.</p>
+<p id="status" role="status" aria-live="polite">Host by sharing a window, or paste an invite to join.</p>
+<div id="setup">
+  <div class="steps">
+    <button id="host" class="primary">Share a game window</button>
+    <button id="join">Join from invite</button>
+    <button id="accept" hidden>Connect with reply</button>
+    <button id="stop" disabled>End session</button>
+  </div>
+  <label id="inputLabel" for="incoming">Invite from host</label>
+  <textarea id="incoming" rows="2" maxlength="131072" spellcheck="false"></textarea>
+  <label id="outputLabel" for="outgoing">Code to send</label>
+  <textarea id="outgoing" rows="2" readonly spellcheck="false"></textarea>
+  <div class="steps"><button id="copy" disabled>Copy code</button></div>
+  <details>
+    <summary>Relay settings</summary>
+    <p>If a direct connection fails, both players can enter the same TURN server details and start a new session.</p>
+    <label for="turn">TURN server URL</label><input id="turn" placeholder="turns:relay.example.net:5349">
+    <label for="relayUser">Username</label><input id="relayUser" autocomplete="off">
+    <label for="relayPassword">Password</label><input id="relayPassword" type="password" autocomplete="off">
+  </details>
+</div>
+<div id="viewer" hidden>
+  <div class="steps">
+    <button id="controls">Enable guest controls</button>
+    <button id="sound">Unmute video</button>
+    <button id="fullscreen">Fullscreen</button>
+    <button id="leave">Leave</button>
+  </div>
+  <p id="controlHelp">Use a gamepad or keyboard. WASD moves, arrows look, Space jumps, and F interacts with the default GTA layout.</p>
+  <p id="network"></p>
+  <video id="video" playsinline autoplay muted></video>
+</div>
+<script>
+  "use strict";
+  const el = id => document.getElementById(id);
+  const status = text => { el("status").textContent = text; };
+  const incoming = el("incoming"), outgoing = el("outgoing"), video = el("video");
+  let session = null;
+  let busy = false;
+  let controlsEnabled = false;
+  const keys = new Set();
+  const buttonKeys = ["Space", "KeyX", "KeyR", "KeyF", "KeyQ", "KeyE", "KeyV", "Enter",
+    "ShiftLeft", "KeyC", "Digit1", "Digit2", "Digit3", "Digit4"];
+  const inputKeys = new Set([...buttonKeys, "KeyW", "KeyA", "KeyS", "KeyD", "ArrowLeft", "ArrowRight",
+    "ArrowUp", "ArrowDown", "KeyZ", "KeyG"]);
+
+  function releaseGuest() {
+    window.chrome.webview.postMessage(null);
+  }
+
+  function showCode(code, label) {
+    outgoing.value = code;
+    el("outputLabel").textContent = label;
+    el("copy").disabled = !code;
+  }
+
+  function refreshButtons() {
+    el("host").disabled = el("join").disabled = busy || !!session;
+    el("stop").disabled = busy || !session;
+    el("accept").hidden = session?.role !== "host";
+    el("accept").disabled = busy || !!session?.peer.remoteDescription;
+  }
+
+  function stop(message) {
+    const previous = session;
+    session = null;
+    if (previous) {
+      clearInterval(previous.sendTimer);
+      clearInterval(previous.statsTimer);
+      clearTimeout(previous.disconnectTimer);
+      previous.channel?.close();
+      previous.peer.close();
+      previous.stream?.getTracks().forEach(track => track.stop());
+    }
+    releaseGuest();
+    controlsEnabled = false;
+    keys.clear();
+    video.srcObject = null;
+    video.muted = true;
+    el("network").textContent = "";
+    el("sound").textContent = "Unmute video";
+    el("controls").textContent = "Enable guest controls";
+    el("viewer").hidden = true;
+    el("setup").hidden = false;
+    el("inputLabel").textContent = "Invite from host";
+    incoming.value = "";
+    showCode("", "Code to send");
+    refreshButtons();
+    status(message);
+  }
+
+  function iceServers() {
+    const servers = [{ urls: "stun:stun.l.google.com:19302" }];
+    const relay = el("turn").value.trim();
+    if (relay) {
+      if (!/^turns?:[^\s@?#]+(?:\?transport=(udp|tcp))?$/i.test(relay))
+        throw new Error("Enter a TURN URL such as turns:relay.example.net:5349.");
+      servers.push({ urls: relay, username: el("relayUser").value, credential: el("relayPassword").value });
+    }
+    return servers;
+  }
+
+  function createSession(role, stream = null) {
+    const peer = new RTCPeerConnection({ iceServers: iceServers() });
+    const current = { peer, role, stream, lastSequence: -1, sendSequence: 0, disconnectTimer: null };
+    session = current;
+    peer.onconnectionstatechange = () => {
+      if (session !== current) return;
+      switch (peer.connectionState) {
+        case "connected":
+          clearTimeout(current.disconnectTimer);
+          if (role === "guest") {
+            el("viewer").hidden = false;
+            el("setup").hidden = true;
+            el("controls").focus();
+            status("Connected. Enable controls to play.");
+            if (!current.statsTimer) current.statsTimer = setInterval(() => showPing(current), 1000);
+          } else {
+            const audio = stream?.getAudioTracks().length ? "" : " No audio was offered by the selected window.";
+            status("Connected. Start the virtual pad and lock to your game to accept guest input." + audio);
+          }
+          break;
+        case "disconnected":
+          releaseGuest();
+          status("Connection interrupted. Trying to reconnect…");
+          clearTimeout(current.disconnectTimer);
+          current.disconnectTimer = setTimeout(() => {
+            if (session === current && peer.connectionState === "disconnected")
+              stop("Connection lost. Start a new session to reconnect.");
+          }, 10000);
+          break;
+        case "failed":
+          stop("Could not connect. Check both networks or use a TURN relay, then start a new session.");
+          break;
+      }
+    };
+    return current;
+  }
+
+  function encode(description) {
+    const bytes = new TextEncoder().encode(JSON.stringify(description));
+    return btoa(Array.from(bytes, value => String.fromCharCode(value)).join(""));
+  }
+
+  function decode(code, type) {
+    try {
+      if (code.length > 131072) throw new Error();
+      const bytes = Uint8Array.from(atob(code.trim()), value => value.charCodeAt(0));
+      const value = JSON.parse(new TextDecoder().decode(bytes));
+      if (value.type !== type || typeof value.sdp !== "string") throw new Error();
+      return { type, sdp: value.sdp };
+    } catch {
+      throw new Error(type === "offer" ? "Paste the full invite from the host." : "Paste the full reply from the guest.");
+    }
+  }
+
+  function gathered(peer) {
+    if (peer.iceGatheringState === "complete") return Promise.resolve();
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        peer.removeEventListener("icegatheringstatechange", change);
+        resolve();
+      };
+      const change = () => { if (peer.iceGatheringState === "complete") finish(); };
+      const timer = setTimeout(finish, 10000);
+      peer.addEventListener("icegatheringstatechange", change);
+    });
+  }
+
+  function receiveChannel(current, channel) {
+    current.channel = channel;
+    channel.onmessage = event => {
+      if (session !== current || current.peer.connectionState !== "connected" ||
+          !current.peer.remoteDescription || typeof event.data !== "string" || event.data.length > 150) return;
+      try {
+        const packet = JSON.parse(event.data);
+        if (!Array.isArray(packet) || packet.length !== 8 ||
+            !packet.every(Number.isSafeInteger) || packet[0] <= current.lastSequence) return;
+        current.lastSequence = packet[0];
+        window.chrome.webview.postMessage(packet.slice(1));
+      } catch { /* Discard invalid packets. */ }
+    };
+    channel.onclose = () => {
+      if (session === current) stop("The guest disconnected.");
+    };
+  }
+
+  function guestSnapshot() {
+    const pad = Array.from(navigator.getGamepads()).find(value => value?.mapping === "standard");
+    const gamepadButtons = [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15];
+    let buttons = 0;
+    buttonKeys.forEach((key, i) => {
+      if (keys.has(key) || pad?.buttons[gamepadButtons[i]]?.pressed) buttons |= 1 << i;
+    });
+    const scale = value => Math.round(Math.max(-1, Math.min(1, value)) * 1000);
+    const axis = (index, positive, negative, invert = false) => {
+      const digital = Number(keys.has(positive)) - Number(keys.has(negative));
+      const analog = (pad?.axes[index] || 0) * (invert ? -1 : 1);
+      return scale(digital || (Math.abs(analog) >= .12 ? analog : 0));
+    };
+    return [buttons,
+      scale(Math.max(Number(keys.has("KeyZ")), pad?.buttons[6]?.value || 0)),
+      scale(Math.max(Number(keys.has("KeyG")), pad?.buttons[7]?.value || 0)),
+      axis(0, "KeyD", "KeyA"), axis(1, "KeyW", "KeyS", true),
+      axis(2, "ArrowRight", "ArrowLeft"), axis(3, "ArrowUp", "ArrowDown", true)];
+  }
+
+  function sendInput(current) {
+    const channel = current.channel;
+    if (session !== current || current.peer.connectionState !== "connected" ||
+        channel?.readyState !== "open" || channel.bufferedAmount > 0) return;
+    const neutral = [0, 0, 0, 0, 0, 0, 0];
+    const snapshot = controlsEnabled && document.hasFocus() && !document.hidden ? guestSnapshot() : neutral;
+    channel.send(JSON.stringify([current.sendSequence++, ...snapshot]));
+  }
+
+  async function showPing(current) {
+    try {
+      const reports = await current.peer.getStats();
+      if (session !== current || current.peer.connectionState !== "connected") return;
+      const transport = [...reports.values()].find(report => report.type === "transport" && report.selectedCandidatePairId);
+      const pair = reports.get(transport?.selectedCandidatePairId);
+      if (Number.isFinite(pair?.currentRoundTripTime))
+        el("network").textContent = `Connection ping: ${Math.round(pair.currentRoundTripTime * 1000)} ms. Video and the game add delay.`;
+    } catch { /* The connection can close while stats are being read. */ }
+  }
+
+  async function host() {
+    if (!navigator.mediaDevices?.getDisplayMedia) throw new Error("Window sharing is unavailable in this WebView2 runtime.");
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60, max: 60 } },
+      audio: { suppressLocalAudioPlayback: false },
+      selfBrowserSurface: "exclude"
+    });
+    try {
+      const current = createSession("host", stream);
+      const peer = current.peer;
+      stream.getVideoTracks()[0].addEventListener("ended", () => {
+        if (session === current) stop("Window sharing ended.");
+      });
+      for (const track of stream.getTracks()) peer.addTransceiver(track, { direction: "sendonly", streams: [stream] });
+      receiveChannel(current, peer.createDataChannel("controller", { ordered: false, maxRetransmits: 0 }));
+      status("Preparing invite…");
+      await peer.setLocalDescription(await peer.createOffer());
+      await gathered(peer);
+      if (session !== current) return;
+      showCode(encode(peer.localDescription), "Invite to send to your guest");
+      el("inputLabel").textContent = "Reply from guest";
+      status("Send the invite to your guest. Paste their reply here to connect.");
+    } catch (error) {
+      stream.getTracks().forEach(track => track.stop());
+      throw error;
+    }
+  }
+
+  async function join() {
+    const offer = decode(incoming.value, "offer");
+    const current = createSession("guest");
+    const peer = current.peer;
+    const media = new MediaStream();
+    peer.ontrack = event => { media.addTrack(event.track); video.srcObject = media; };
+    peer.ondatachannel = event => {
+      if (event.channel.label !== "controller" || current.channel) { event.channel.close(); return; }
+      current.channel = event.channel;
+      current.sendTimer = setInterval(() => sendInput(current), 16);
+      event.channel.onclose = () => {
+        if (session === current) stop("The host ended the session.");
+      };
+    };
+    status("Preparing reply…");
+    await peer.setRemoteDescription(offer);
+    await peer.setLocalDescription(await peer.createAnswer());
+    await gathered(peer);
+    if (session !== current) return;
+    showCode(encode(peer.localDescription), "Reply to send back to host");
+    status("Send this reply to the host and leave this window open.");
+  }
+
+  async function accept() {
+    const current = session;
+    const answer = decode(incoming.value, "answer");
+    status("Connecting to guest…");
+    await current.peer.setRemoteDescription(answer);
+  }
+
+  function action(fn, resetOnError = true) {
+    return async () => {
+      if (busy) return;
+      busy = true;
+      refreshButtons();
+      try { await fn(); }
+      catch (error) {
+        if (resetOnError && session) stop(error.message);
+        else status(error.message || "Could not start Shared Play.");
+      } finally { busy = false; refreshButtons(); }
+    };
+  }
+
+  el("host").onclick = action(host);
+  el("join").onclick = action(join);
+  el("accept").onclick = action(accept, false);
+  el("stop").onclick = el("leave").onclick = () => stop("Session ended.");
+  el("copy").onclick = async () => {
+    try { await navigator.clipboard.writeText(outgoing.value); status("Code copied."); }
+    catch { outgoing.select(); status("Press Ctrl+C to copy the selected code."); }
+  };
+  el("controls").onclick = () => {
+    controlsEnabled = !controlsEnabled;
+    keys.clear();
+    el("controls").textContent = controlsEnabled ? "Pause guest controls" : "Enable guest controls";
+  };
+  el("sound").onclick = () => {
+    video.muted = !video.muted;
+    el("sound").textContent = video.muted ? "Unmute video" : "Mute video";
+    video.play().catch(() => {});
+  };
+  el("fullscreen").onclick = () => {
+    video.requestFullscreen().catch(() => status("Fullscreen is unavailable."));
+  };
+  function handleKey(event, down) {
+    if (!controlsEnabled || !inputKeys.has(event.code)) return;
+    event.preventDefault();
+    if (down) keys.add(event.code);
+    else keys.delete(event.code);
+  }
+  window.addEventListener("keydown", event => handleKey(event, true));
+  window.addEventListener("keyup", event => handleKey(event, false));
+  window.addEventListener("blur", () => keys.clear());
+  document.addEventListener("visibilitychange", () => keys.clear());
+</script>
+</html>

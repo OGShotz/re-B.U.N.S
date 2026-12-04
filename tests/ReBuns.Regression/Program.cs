@@ -103,4 +103,27 @@ Check("Selected-key filtering understands aliases", () =>
 });
 Check("Engine-ignored bindings do not create false conflicts", () =>
     Require(Issues(Bind("Q", PadTarget.None), Bind("Q", PadTarget.RStickRotate), Bind("Q", PadTarget.A)).Count == 0));
+Check("Both players can control one virtual pad", () =>
+{
+    Require(SharedPadInput.TryRead(new[] { 1 << 3, 0, 800, 200, 0, 500, -350 }, 1000, out var guest));
+    uint buttons = 1u << (int)PadTarget.A;
+    double lt = .6, rt = .1, lx = .7, ly = .2, rx = 0, ry = 0;
+    guest.Merge(1016, ref buttons, ref lt, ref rt, ref lx, ref ly, ref rx, ref ry);
+    Require(buttons == ((1u << (int)PadTarget.A) | (1u << (int)PadTarget.Y)));
+    Require(lx == .7 && ly == .2 && rx == .5 && ry == -.35 && lt == .6 && rt == .8);
+});
+Check("Expired guest input releases every control", () =>
+{
+    Require(SharedPadInput.TryRead(new[] { 1, 0, 1000, 1000, 0, 0, 0 }, 1000, out var guest));
+    uint buttons = 0;
+    double lt = 0, rt = 0, lx = 0, ly = 0, rx = 0, ry = 0;
+    guest.Merge(1000 + SharedPadInput.TimeoutMs, ref buttons, ref lt, ref rt, ref lx, ref ly, ref rx, ref ry);
+    Require(buttons == 0 && rt == 0 && lx == 0);
+});
+Check("Invalid guest packets cannot change the controller", () =>
+{
+    Require(!SharedPadInput.TryRead(new[] { 0, 0, 0, 0, 1001, 0, 0 }, 1000, out _));
+    Require(!SharedPadInput.TryRead(new[] { 1 << 14, 0, 0, 0, 0, 0, 0 }, 1000, out _));
+    Require(!SharedPadInput.TryRead(new[] { 1, 0 }, 1000, out _));
+});
 Console.WriteLine($"{passed} regression checks passed.");

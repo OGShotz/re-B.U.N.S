@@ -13,9 +13,9 @@
     <AssemblyName>re-BUNS</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>ReBuns</RootNamespace>
-    <Version>1.9.4.12</Version>
-    <AssemblyVersion>1.9.4.12</AssemblyVersion>
-    <FileVersion>1.9.4.12</FileVersion>
+    <Version>1.9.4.13-preview.1</Version>
+    <AssemblyVersion>1.9.4.13</AssemblyVersion>
+    <FileVersion>1.9.4.13</FileVersion>
     <Product>re-B.U.N.S</Product>
     <Company>FaZeBuns</Company>
     <Description>re-B.U.N.S - Native Windows Keyboard &amp; Mouse to Xbox Controller Remapper for GTA 6</Description>
@@ -32,6 +32,7 @@
     <Resource Include="Pad\*.png" />
     <EmbeddedResource Include="intro.mp3" LogicalName="intro.mp3" />
     <EmbeddedResource Include="StreamSharpen.js" LogicalName="StreamSharpen.js" />
+    <EmbeddedResource Include="SharedPlay.html" LogicalName="SharedPlay.html" />
     <!-- Built-in button-prompt icons for the overlay (installed to %AppData% on first run / when updated) -->
     <EmbeddedResource Include="PromptIcons\*.png" LogicalName="PromptIcons/%(Filename)%(Extension)" />
     <!-- On Foot / Vehicle image classifier (VehicleClassifier) -->
@@ -52,6 +53,7 @@
   </Target>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="ReBuns.Regression" />
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
   </ItemGroup>
