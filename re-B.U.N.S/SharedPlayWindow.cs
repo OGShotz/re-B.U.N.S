@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
@@ -11,6 +13,7 @@ internal sealed class SharedPlayWindow : Window
     const string Page = "https://shared-play.rebuns.invalid/";
     readonly Engine _engine;
     readonly WebView2 _browser = new();
+    Process _relay;
     bool _closed;
 
     public SharedPlayWindow(Engine engine)
@@ -51,7 +54,11 @@ internal sealed class SharedPlayWindow : Window
             };
             web.NavigationStarting += (_, e) => e.Cancel = e.Uri != Page;
             web.NewWindowRequested += (_, e) => e.Handled = true;
-            web.ProcessFailed += (_, _) => _engine.ClearSharedInput();
+            web.ProcessFailed += (_, _) =>
+            {
+                _engine.ClearSharedInput();
+                StopRelay();
+            };
             web.Settings.AreHostObjectsAllowed = false;
             web.Settings.AreDevToolsEnabled = false;
             web.Settings.AreDefaultContextMenusEnabled = false;
@@ -65,10 +72,12 @@ internal sealed class SharedPlayWindow : Window
         }
     }
 
-    void ReceiveInput(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+    async void ReceiveInput(object sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (_closed || e.Source != Page) return;
         string json = e.WebMessageAsJson;
+        if (json == "\"startLocalRelay\"") { await StartRelayAsync(); return; }
+        if (json == "\"stopLocalRelay\"") { StopRelay(); return; }
         if (json.Length > 200) return;
         if (json == "null") { _engine.ClearSharedInput(); return; }
         try
@@ -80,9 +89,64 @@ internal sealed class SharedPlayWindow : Window
         catch (JsonException) { }
     }
 
+    async Task StartRelayAsync()
+    {
+        StopRelay();
+        using var resource = typeof(SharedPlayWindow).Assembly.GetManifestResourceStream("SharedPlayRelay.exe");
+        JsonElement? configuration = null;
+        try
+        {
+            if (resource != null)
+            {
+                using var buffer = new MemoryStream();
+                await resource.CopyToAsync(buffer);
+                if (_closed) return;
+                byte[] bytes = buffer.ToArray();
+                string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "re-B.U.N.S", "SharedPlay", "relay");
+                Directory.CreateDirectory(directory);
+                string path = Path.Combine(directory, Convert.ToHexString(SHA256.HashData(bytes)) + ".exe");
+                if (!File.Exists(path) || !SHA256.HashData(File.ReadAllBytes(path)).AsSpan().SequenceEqual(SHA256.HashData(bytes)))
+                    await File.WriteAllBytesAsync(path, bytes);
+                if (_closed) return;
+                _relay = Process.Start(new ProcessStartInfo(path)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true
+                }) ?? throw new InvalidOperationException("The local Shared Play relay could not start.");
+                string line = await _relay.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(12));
+                if (line != null)
+                {
+                    using var document = JsonDocument.Parse(line);
+                    configuration = document.RootElement.Clone();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+        }
+        if (configuration == null) StopRelay();
+        if (!_closed)
+            _browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { localRelay = configuration }));
+    }
+
+    void StopRelay()
+    {
+        var relay = _relay;
+        _relay = null;
+        if (relay == null) return;
+        try { relay.StandardInput.Close(); }
+        catch (IOException) { }
+        relay.Dispose();
+    }
+
     protected override void OnClosed(EventArgs e)
     {
         _closed = true;
+        StopRelay();
         _engine.ClearSharedInput();
         _browser.Dispose();
         base.OnClosed(e);

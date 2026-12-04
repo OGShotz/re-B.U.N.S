@@ -13,9 +13,9 @@
     <AssemblyName>re-BUNS</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>ReBuns</RootNamespace>
-    <Version>1.9.4.18-shared-play-preview</Version>
-    <AssemblyVersion>1.9.4.18</AssemblyVersion>
-    <FileVersion>1.9.4.18</FileVersion>
+    <Version>1.9.4.19-shared-play-preview</Version>
+    <AssemblyVersion>1.9.4.19</AssemblyVersion>
+    <FileVersion>1.9.4.19</FileVersion>
     <Product>re-B.U.N.S</Product>
     <Company>FaZeBuns</Company>
     <Description>re-B.U.N.S - Native Windows Keyboard &amp; Mouse to Xbox Controller Remapper for GTA 6</Description>
@@ -46,6 +46,21 @@
   <PropertyGroup>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <SharedPlayGoExe Condition="'$(SharedPlayGoExe)' == ''">go</SharedPlayGoExe>
+    <SharedPlayRelayExe>$(MSBuildProjectDirectory)/obj/$(Configuration)/re-buns-relay.exe</SharedPlayRelayExe>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(SharedPlayRelayExe)' != ''">
+    <EmbeddedResource Include="$(SharedPlayRelayExe)" LogicalName="SharedPlayRelay.exe" />
+    <SharedPlayRelaySource Include="../tools/SharedPlayRelay/*.go;../tools/SharedPlayRelay/go.mod;../tools/SharedPlayRelay/go.sum;$(MSBuildProjectFullPath)" />
+  </ItemGroup>
+  <Target Name="BuildSharedPlayRelay" BeforeTargets="PrepareForBuild" Condition="'$(SharedPlayRelayExe)' != ''"
+          Inputs="@(SharedPlayRelaySource)" Outputs="$(SharedPlayRelayExe)">
+    <MakeDir Directories="$(MSBuildProjectDirectory)/obj/$(Configuration)" />
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)/../tools/SharedPlayRelay"
+          Command="&quot;$(SharedPlayGoExe)&quot; build -trimpath -o &quot;$(SharedPlayRelayExe)&quot; ."
+          EnvironmentVariables="GOOS=windows;GOARCH=amd64;CGO_ENABLED=0" />
+  </Target>
   <Target Name="DropOpenCvFfmpeg" AfterTargets="ComputeResolvedFilesToPublishList">
     <ItemGroup>
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('opencv_videoio_ffmpeg'))" />

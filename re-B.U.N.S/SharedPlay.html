@@ -37,8 +37,8 @@
   <div class="steps"><button id="copy" disabled>Copy code</button></div>
   <details>
     <summary>Advanced connection settings</summary>
-    <p>Leave these fields blank to connect directly. If your networks block a direct connection, a relay can carry the game stream and controls between you.</p>
-    <p>If you have a TURN relay service, enter the details it gave you on both PCs, then create a new invite and reply.</p>
+    <p>Leave these fields blank for automatic setup. Shared Play can open a temporary backup connection on the host PC when its router supports it.</p>
+    <p>Fill in these fields only if you already have a TURN relay you want to use. Enter its details on both PCs before creating an invite.</p>
     <label for="turn">Relay address (TURN URL)</label><input id="turn" placeholder="turns:relay.example.net:5349" spellcheck="false">
     <label for="relayUser">Username</label><input id="relayUser" autocomplete="off">
     <label for="relayPassword">Password</label><input id="relayPassword" type="password" autocomplete="off">
@@ -63,6 +63,22 @@
   let session = null;
   let busy = false;
   let controlsEnabled = false;
+  let relayReply;
+  window.chrome.webview.addEventListener("message", ({ data }) => {
+    if (relayReply && data && Object.hasOwn(data, "localRelay")) relayReply(data.localRelay);
+  });
+
+  function startLocalRelay() {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => relayReply(null), 14000);
+      relayReply = config => {
+        relayReply = null;
+        clearTimeout(timer);
+        resolve(config);
+      };
+      window.chrome.webview.postMessage("startLocalRelay");
+    });
+  }
   const keys = new Set();
   const buttonKeys = ["Space", "KeyX", "KeyR", "KeyF", "KeyQ", "KeyE", "KeyV", "Enter",
     "ShiftLeft", "KeyC", "Digit1", "Digit2", "Digit3", "Digit4"];
@@ -87,6 +103,7 @@
   }
 
   function stop(message) {
+    window.chrome.webview.postMessage("stopLocalRelay");
     const previous = session;
     session = null;
     if (previous) {
@@ -114,7 +131,7 @@
     status(message);
   }
 
-  function iceServers() {
+  function iceServers(localRelay) {
     const servers = [{ urls: "stun:stun.l.google.com:19302" }];
     const relay = el("turn").value.trim();
     if (relay) {
@@ -122,11 +139,16 @@
         throw new Error("Use the address from your relay service. It should start with turn: or turns:.");
       servers.push({ urls: relay, username: el("relayUser").value, credential: el("relayPassword").value });
     }
+    if (localRelay) {
+      const { urls, username, credential } = localRelay;
+      servers.push({ urls, username, credential });
+    }
     return servers;
   }
 
-  function createSession(role, stream = null) {
-    const peer = new RTCPeerConnection({ iceServers: iceServers() });
+  function createSession(role, stream = null, localRelay = null) {
+    const peer = new RTCPeerConnection({ iceServers: iceServers(localRelay) });
+    const manualRelay = !!el("turn").value.trim();
     const current = { peer, role, stream, lastSequence: -1, sendSequence: 0, disconnectTimer: null };
     session = current;
     peer.onconnectionstatechange = () => {
@@ -155,7 +177,13 @@
           }, 10000);
           break;
         case "failed":
-          stop("Could not connect. Try a new invite and reply. If it keeps failing, see Advanced connection settings.");
+          stop(role === "guest"
+            ? "Could not connect. Ask the host for a fresh invite."
+            : manualRelay
+              ? "Could not connect. Check the relay settings on both PCs and start a fresh invite."
+              : localRelay?.internet
+              ? "Could not reach the host PC. If Windows asked about firewall access for the Shared Play relay, allow it and start a new invite."
+              : "Could not connect. This PC could not set up a backup connection through the router.");
           break;
       }
     };
@@ -259,7 +287,10 @@
       selfBrowserSurface: "exclude"
     });
     try {
-      const current = createSession("host", stream);
+      status("Setting up the connection on this PC…");
+      const localRelay = el("turn").value.trim() ? null : await startLocalRelay();
+      if (stream.getVideoTracks()[0]?.readyState !== "live") throw new Error("Window sharing ended.");
+      const current = createSession("host", stream, localRelay);
       const peer = current.peer;
       stream.getVideoTracks()[0].addEventListener("ended", () => {
         if (session === current) stop("Window sharing ended.");
@@ -272,8 +303,11 @@
       if (session !== current) return;
       showCode(encode(peer.localDescription), "Invite to send to your guest");
       el("inputLabel").textContent = "Reply from guest";
-      status("Send the invite to your guest. Paste their reply here to connect.");
+      const relayCandidate = /^a=candidate:[^\r\n]+\btyp relay\b/m.test(peer.localDescription.sdp);
+      const hint = localRelay?.internet && relayCandidate ? " The invite includes the fallback hosted on this PC." : "";
+      status("Send the invite to your guest. Paste their reply here to connect." + hint);
     } catch (error) {
+      window.chrome.webview.postMessage("stopLocalRelay");
       stream.getTracks().forEach(track => track.stop());
       throw error;
     }
