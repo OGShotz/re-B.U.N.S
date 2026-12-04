@@ -13,9 +13,9 @@
     <AssemblyName>re-BUNS</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>ReBuns</RootNamespace>
-    <Version>1.9.4.15-preview.2</Version>
-    <AssemblyVersion>1.9.4.15</AssemblyVersion>
-    <FileVersion>1.9.4.15</FileVersion>
+    <Version>1.9.4.17-shared-play-preview</Version>
+    <AssemblyVersion>1.9.4.17</AssemblyVersion>
+    <FileVersion>1.9.4.17</FileVersion>
     <Product>re-B.U.N.S</Product>
     <Company>FaZeBuns</Company>
     <Description>re-B.U.N.S - Native Windows Keyboard &amp; Mouse to Xbox Controller Remapper for GTA 6</Description>
