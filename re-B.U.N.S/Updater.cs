@@ -196,11 +196,12 @@ public static class Updater
         return Version.TryParse(clean, out var v) ? new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision)) : new Version(0, 0, 0);
     }
 
-    public static Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckForUpdateAsync() => CheckReleaseAsync(false);
+    public static Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckForUpdateAsync(bool requireAppAsset = false) =>
+        CheckReleaseAsync(false, requireAppAsset);
 
     internal static Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckForSharedPlayPreviewAsync() => CheckReleaseAsync(true);
 
-    static async Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckReleaseAsync(bool preview)
+    static async Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckReleaseAsync(bool preview, bool requireAppAsset = false)
     {
         try
         {
@@ -216,8 +217,10 @@ public static class Updater
 
             var json = await resp.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
-            var info = preview ? SelectSharedPlayPreview(doc.RootElement) : ReadRelease(doc.RootElement);
+            var info = preview ? SelectSharedPlayPreview(doc.RootElement) : ReadRelease(doc.RootElement, requireAppAsset);
             if (info == null) return (null, false, "No Windows Shared Play preview is available from this update source.");
+            if (requireAppAsset && (string.IsNullOrEmpty(info.AssetName) || info.AssetSize <= 0))
+                return (null, false, "The latest stable release has no re-BUNS.exe download.");
             var local = CurrentVersion;
             var localVersion = new Version(local.Major, local.Minor, Math.Max(0, local.Build), Math.Max(0, local.Revision));
             return (info, info.Version > localVersion, null);
@@ -620,10 +623,10 @@ public class UpdateWindow : Window
     readonly Button _installBtn;
     readonly Button _laterBtn;
 
-    public UpdateWindow(ReleaseInfo rel)
+    public UpdateWindow(ReleaseInfo rel, bool switchToStable = false)
     {
         _rel = rel;
-        Title = $"re-B.U.N.S Update Available — {rel.TagName}";
+        Title = switchToStable ? $"Switch to stable — {rel.TagName}" : $"re-B.U.N.S Update Available — {rel.TagName}";
         Width = 540;
         Height = 420;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -649,7 +652,7 @@ public class UpdateWindow : Window
         DockPanel.SetDock(header, Dock.Top);
         header.Children.Add(new TextBlock
         {
-            Text = "NEW GITHUB UPDATE AVAILABLE",
+            Text = switchToStable ? "SWITCH TO STABLE" : "NEW GITHUB UPDATE AVAILABLE",
             FontSize = 11,
             FontWeight = FontWeights.Bold,
             Foreground = new SolidColorBrush(Color.FromRgb(0x3D, 0xDC, 0x97))
@@ -675,7 +678,8 @@ public class UpdateWindow : Window
 
         _status = new TextBlock
         {
-            Text = "Click 'Install Update & Restart' to automatically download and apply this update.",
+            Text = switchToStable ? "Your saved profiles and settings carry over." :
+                "Click 'Install Update & Restart' to automatically download and apply this update.",
             FontSize = 12,
             Foreground = new SolidColorBrush(Color.FromRgb(0x8B, 0x91, 0xA0)),
             Margin = new Thickness(0, 0, 0, 6)
@@ -698,7 +702,7 @@ public class UpdateWindow : Window
         var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         _laterBtn = new Button
         {
-            Content = "Remind Me Later",
+            Content = switchToStable ? "Cancel" : "Remind Me Later",
             Padding = new Thickness(14, 8, 14, 8),
             Margin = new Thickness(0, 0, 8, 0)
         };
@@ -706,7 +710,7 @@ public class UpdateWindow : Window
 
         _installBtn = new Button
         {
-            Content = "⬇  Install Update & Restart",
+            Content = switchToStable ? "Switch to Stable & Restart" : "⬇  Install Update & Restart",
             Padding = new Thickness(18, 8, 18, 8),
             FontWeight = FontWeights.Bold,
             Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x8A, 0x5A)),

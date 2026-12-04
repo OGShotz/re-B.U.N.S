@@ -774,20 +774,25 @@ public partial class MainWindow : Window
 
     bool _checkingForUpdates;
 
-    async Task CheckForUpdatesAsync(bool silentIfUpToDate, bool sharedPlayPreview = false)
+    enum UpdateChannel { Current, SharedPlayPreview, Stable }
+
+    async Task CheckForUpdatesAsync(bool silentIfUpToDate, UpdateChannel channel = UpdateChannel.Current)
     {
         if (_checkingForUpdates) return;
         _checkingForUpdates = true;
-        bool preview = sharedPlayPreview || Updater.IsSharedPlayPreview;
+        bool switchToStable = channel == UpdateChannel.Stable;
+        bool preview = channel == UpdateChannel.SharedPlayPreview ||
+            (channel == UpdateChannel.Current && Updater.IsSharedPlayPreview);
         UpdateBtn.IsEnabled = false;
-        UpdateStatusText.Text = preview ? "Checking for Shared Play preview updates..." : "Checking GitHub for updates...";
+        UpdateStatusText.Text = switchToStable ? "Looking up the stable release..." :
+            preview ? "Checking for Shared Play preview updates..." : "Checking GitHub for updates...";
 
         try
         {
             var (rel, isNewer, err) = preview
                 ? await Updater.CheckForSharedPlayPreviewAsync()
-                : await Updater.CheckForUpdateAsync();
-            ShowUpdateCheckResult(rel, isNewer, err, silentIfUpToDate, preview);
+                : await Updater.CheckForUpdateAsync(requireAppAsset: switchToStable);
+            ShowUpdateCheckResult(rel, isNewer, err, silentIfUpToDate, preview, switchToStable);
         }
         finally
         {
@@ -796,7 +801,7 @@ public partial class MainWindow : Window
         }
     }
 
-    void ShowUpdateCheckResult(ReleaseInfo rel, bool isNewer, string err, bool silentIfUpToDate, bool preview)
+    void ShowUpdateCheckResult(ReleaseInfo rel, bool isNewer, string err, bool silentIfUpToDate, bool preview, bool switchToStable)
     {
         if (err != null)
         {
@@ -807,12 +812,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (isNewer && rel != null)
+        if (rel != null && (switchToStable || isNewer))
         {
-            if (preview && !Updater.IsSharedPlayPreview)
+            if (switchToStable || preview && !Updater.IsSharedPlayPreview)
             {
                 UpdateStatusText.Text = "";
-                new UpdateWindow(rel) { Owner = this }.ShowDialog();
+                new UpdateWindow(rel, switchToStable) { Owner = this }.ShowDialog();
                 return;
             }
             _pendingUpdate = rel;
@@ -2150,16 +2155,14 @@ public partial class MainWindow : Window
         btnRow.Children.Add(chkNow);
         btnRow.Children.Add(drvNow);
         c3.Children.Add(btnRow);
-        if (!Updater.IsSharedPlayPreview)
+        var channelButton = new Button
         {
-            var checkPreview = new Button
-            {
-                Content = "Check for Shared Play preview",
-                HorizontalAlignment = HorizontalAlignment.Left
-            };
-            checkPreview.Click += async (_, _) => await CheckForUpdatesAsync(silentIfUpToDate: false, sharedPlayPreview: true);
-            c3.Children.Add(checkPreview);
-        }
+            Content = Updater.IsSharedPlayPreview ? "Switch to stable" : "Check for Shared Play preview",
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        channelButton.Click += async (_, _) => await CheckForUpdatesAsync(silentIfUpToDate: false,
+            channel: Updater.IsSharedPlayPreview ? UpdateChannel.Stable : UpdateChannel.SharedPlayPreview);
+        c3.Children.Add(channelButton);
 
         // Where updates come from: rarely changed, so folded away
         var adv = new StackPanel();
