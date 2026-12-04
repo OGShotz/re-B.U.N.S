@@ -126,4 +126,15 @@ Check("Invalid guest packets cannot change the controller", () =>
     Require(!SharedPadInput.TryRead(new[] { 1 << 14, 0, 0, 0, 0, 0, 0 }, 1000, out _));
     Require(!SharedPadInput.TryRead(new[] { 1, 0 }, 1000, out _));
 });
+Check("Old prompt text settings no longer enter the app", () =>
+{
+    const string oldSettings = """
+        {"OverlayEnabled":true,"OverlayReadText":true,"OverlayDetectByText":true,"PromptWords":{"break in":{"X":6,"Y":1}}}
+        """;
+    var settings = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(oldSettings);
+    Require(settings.OverlayEnabled);
+    using var saved = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(settings));
+    foreach (var key in new[] { "OverlayReadText", "OverlayDetectByText", "PromptWords" })
+        Require(!saved.RootElement.TryGetProperty(key, out _));
+});
 Console.WriteLine($"{passed} regression checks passed.");

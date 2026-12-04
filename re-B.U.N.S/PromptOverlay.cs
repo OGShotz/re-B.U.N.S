@@ -345,7 +345,7 @@ public sealed class PromptIconStore
 public enum OverlayState { Off, NotLocked, NoIcons, NoTarget, Scanning, Error }
 
 /// <summary>A shown label. Cx/Cy: sub-pixel icon centre (target-relative px); Stamp: capture time (Stopwatch ticks).</summary>
-public readonly record struct PromptHit(PadTarget Target, Drw.Rectangle Rect, double Cx, double Cy, long Stamp, string Text = null);
+public readonly record struct PromptHit(PadTarget Target, Drw.Rectangle Rect, double Cx, double Cy, long Stamp);
 
 /// <summary>What the overlay should show: hits are relative to <see cref="TargetRect"/> (physical pixels).</summary>
 public sealed record PromptSnapshot(Drw.Rectangle TargetRect, PromptHit[] Hits, string Scenario);
@@ -395,216 +395,6 @@ public sealed class PromptDetector : IDisposable
         public Tpl Tpl;
         public STpl S;                  // template at the size currently matched
         public STpl[] Sizes;            // S and one size step either side (full-res), for growing/shrinking prompts
-        public string Text;             // the prompt's words (OCR), null = not read yet
-        public long OcrAt; public bool OcrBusy; public int OcrTries;
-        public bool TextOnly;           // found by its words, not its icon: placed once, never followed
-        public int Suspect;             // consecutive text reads that contradicted the icon
-        public bool Hidden;             // the words disagreed twice in a row: not drawn until they agree again
-    }
-
-    // ---- Prompt text (Windows OCR): the words beside each icon, read on the scan thread's frame, recognised off-thread ----
-    Windows.Media.Ocr.OcrEngine _ocr; bool _ocrFailedLogged;
-    readonly HashSet<string> _ocrLogged = new();
-
-    static string CleanOcr(string raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return null;
-        var t = System.Text.RegularExpressions.Regex.Replace(raw.Replace('\r', ' ').Replace('\n', ' '), @"\s+", " ").Trim(' ', '.', ',', '|', '-', '_', '\'', '"');
-        int letters = t.Count(char.IsLetter);
-        return t.Length is >= 3 and <= 40 && letters >= 3 && letters * 2 >= t.Length ? t : null;
-    }
-
-    /// <summary>Scan thread: for icons whose words haven't been read (or are due a refresh), crop the area to the icon's right and queue OCR.</summary>
-    void QueueOcr(long now)
-    {
-        List<(Track Tr, byte[] Px, int W, int H, bool Invert)> jobs = null;
-        lock (_sync)
-        {
-            foreach (var tr in _tracks)
-            {
-                if (tr.OcrBusy || tr.OcrTries >= 6 || now - tr.OcrAt < (tr.Text == null || tr.Suspect > 0 ? 1500 : 15000)) continue;
-                int ih = tr.Rect.Height;
-                int x0 = tr.Rect.Right + ih / 4, y0 = Math.Max(0, tr.Rect.Y - ih / 6);
-                int cw = Math.Min(ih * 14, _gray.Width - x0), ch = Math.Min(ih + ih / 3, _gray.Height - y0);
-                tr.OcrAt = now;
-                if (cw < ih * 2 || ch < 8) continue;
-                bool invert = tr.Text == null && (tr.OcrTries & 1) == 1;
-                using var roi = new Cv.Mat(_gray, new Cv.Rect(x0, y0, cw, ch));
-                using var up = new Cv.Mat();
-                double sc = Math.Max(1.0, 48.0 / ch);
-                Cv.Cv2.Resize(roi, up, new Cv.Size(), sc, sc, Cv.InterpolationFlags.Cubic);
-                if (invert) Cv.Cv2.BitwiseNot(up, up);
-                using var bgra = new Cv.Mat();
-                Cv.Cv2.CvtColor(up, bgra, Cv.ColorConversionCodes.GRAY2BGRA);
-                var data = new byte[bgra.Width * bgra.Height * 4];
-                Marshal.Copy(bgra.Data, data, 0, data.Length);
-                tr.OcrBusy = true;
-                (jobs ??= new()).Add((tr, data, bgra.Width, bgra.Height, invert));
-            }
-        }
-        if (jobs == null) return;
-        foreach (var j in jobs) _ = System.Threading.Tasks.Task.Run(() => RunOcr(j.Tr, j.Px, j.W, j.H));
-    }
-
-    // ---- Learned words: which prompt words go with which button; used to flag misdetections and to find prompts the icon matcher misses ----
-    public int Flags { get; private set; }
-    public string LastFlag { get; private set; } = "";
-    readonly Dictionary<string, long> _flagLoggedAt = new();
-    long _wordsSaveAt;
-
-    static string Norm(string t)
-    {
-        var sb = new StringBuilder(t.Length);
-        foreach (char ch in t.ToLowerInvariant()) sb.Append(char.IsLetterOrDigit(ch) ? ch : ' ');
-        return System.Text.RegularExpressions.Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
-    }
-
-    /// <summary>The button these words almost always go with (>= 5 sightings, >= 80% of them), or null.</summary>
-    static PadTarget? DominantFor(string norm)
-    {
-        var words = AppSettings.Instance.PromptWords;
-        if (norm.Length < 4) return null;
-        KeyValuePair<string, int> best; int total;
-        lock (words)
-        {
-            if (!words.TryGetValue(norm, out var d)) return null;
-            total = d.Values.Sum();
-            best = d.OrderByDescending(kv => kv.Value).First();
-        }
-        if (best.Value < 5 || best.Value < 0.8 * total) return null;
-        return Enum.TryParse<PadTarget>(best.Key, out var t) ? t : null;
-    }
-
-    void LearnOrFlag(Track tr, string text)
-    {
-        var target = tr.Target;
-        string norm = Norm(text);
-        if (norm.Length < 4) return;
-        var words = AppSettings.Instance.PromptWords;
-        lock (words)
-        {
-            var dom = DominantFor(norm);
-            if (dom != null && dom.Value != target)
-            {
-                Flags++;
-                if (++tr.Suspect >= 2 && !tr.Hidden) { tr.Hidden = true; PromptLog.Write($"Hiding the {target} label: the prompt says \"{norm}\", which goes with {dom.Value}."); }
-                LastFlag = $"{target} label, but \"{norm}\" usually goes with {dom.Value}";
-                long now = Environment.TickCount64;
-                string key = target + "|" + norm;
-                if (!_flagLoggedAt.TryGetValue(key, out long at) || now - at > 60000)
-                {
-                    _flagLoggedAt[key] = now;
-                    PromptLog.Write($"Possible misdetection: labelled {target}, but the prompt says \"{norm}\", which has gone with {dom.Value}.");
-                }
-                return; // don't learn from a suspect pairing
-            }
-            tr.Suspect = 0;
-            if (tr.Hidden) { tr.Hidden = false; PromptLog.Write($"Showing the {target} label again: the prompt now agrees."); }
-            if (!words.TryGetValue(norm, out var d)) words[norm] = d = new Dictionary<string, int>();
-            d[target.ToString()] = d.TryGetValue(target.ToString(), out int n) ? n + 1 : 1;
-            if (words.Count > 400) { var drop = words.OrderBy(kv => kv.Value.Values.Sum()).First().Key; words.Remove(drop); }
-        }
-        long t0 = Environment.TickCount64;
-        if (t0 - _wordsSaveAt > 30000) { _wordsSaveAt = t0; try { AppSettings.Instance.Save(); } catch { } }
-    }
-
-    // Find-by-words: OCR the whole frame now and then; a line whose words are known to go with a button, with no label for that button
-    // nearby, gets a label to the left of the text (where the icon usually sits).
-    volatile bool _textScanBusy;
-    long _textScanAt;
-    void QueueTextScan(long now, long stamp)
-    {
-        if (_textScanBusy || now - _textScanAt < 1500 || AppSettings.Instance.PromptWords.Count == 0) return;
-        _textScanAt = now;
-        double sc = Math.Min(1.0, 1920.0 / Math.Max(1, _gray.Width));
-        using var small = new Cv.Mat();
-        Cv.Cv2.Resize(_gray, small, new Cv.Size(), sc, sc, Cv.InterpolationFlags.Area);
-        using var bgra = new Cv.Mat();
-        Cv.Cv2.CvtColor(small, bgra, Cv.ColorConversionCodes.GRAY2BGRA);
-        var data = new byte[bgra.Width * bgra.Height * 4];
-        Marshal.Copy(bgra.Data, data, 0, data.Length);
-        using var smallColor = new Cv.Mat();
-        Cv.Cv2.Resize(_scanColor, smallColor, bgra.Size(), 0, 0, Cv.InterpolationFlags.Area);
-        var color = new byte[data.Length];
-        Marshal.Copy(smallColor.Data, color, 0, color.Length);
-        _textScanBusy = true;
-        int w = bgra.Width, h = bgra.Height;
-        _ = System.Threading.Tasks.Task.Run(() => RunTextScan(data, color, w, h, sc, stamp));
-    }
-
-    async System.Threading.Tasks.Task RunTextScan(byte[] data, byte[] color, int w, int h, double sc, long stamp)
-    {
-        try
-        {
-            _ocr ??= Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages()
-                  ?? Windows.Media.Ocr.OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("en-US"));
-            if (_ocr == null) return;
-            using var bmp = Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromBuffer(
-                System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(data),
-                Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, w, h, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
-            var res = await _ocr.RecognizeAsync(bmp);
-            using var sourceColor = Cv.Mat.FromPixelData(h, w, Cv.MatType.CV_8UC4, color);
-            long now = Environment.TickCount64;
-            lock (_sync)
-            {
-                foreach (var line in res.Lines)
-                {
-                    if (line.Words.Count == 0) continue;
-                    string norm = Norm(line.Text);
-                    var dom = DominantFor(norm);
-                    if (dom == null) continue;
-                    double x0 = double.MaxValue, y0 = double.MaxValue, y1 = 0;
-                    foreach (var wd in line.Words) { x0 = Math.Min(x0, wd.BoundingRect.X); y0 = Math.Min(y0, wd.BoundingRect.Y); y1 = Math.Max(y1, wd.BoundingRect.Y + wd.BoundingRect.Height); }
-                    int ih = (int)Math.Round((y1 - y0) / sc * 1.5);
-                    if (ih < 14 || ih > 120) continue;
-                    int cx = (int)Math.Round(x0 / sc - ih * 0.75), cy = (int)Math.Round((y0 + y1) / 2 / sc);
-                    var rect = new Drw.Rectangle(cx - ih / 2, cy - ih / 2, ih, ih);
-                    if (rect.X < 0 || rect.Y < 0) continue;
-                    if (IsRedBadge(sourceColor, new Cv.Rect((int)Math.Round(rect.X * sc), (int)Math.Round(rect.Y * sc),
-                        (int)Math.Round(rect.Width * sc), (int)Math.Round(rect.Height * sc)))) continue;
-                    Track existing = null; bool realNear = false;
-                    foreach (var t in _tracks)
-                    {
-                        if (t.Target != dom.Value) continue;
-                        double dx = t.Rect.X + t.Rect.Width / 2.0 - cx, dy = t.Rect.Y + t.Rect.Height / 2.0 - cy;
-                        if (dx * dx + dy * dy > 9.0 * ih * ih) continue;
-                        if (t.TextOnly) existing = t; else realNear = true;
-                    }
-                    if (realNear) continue;
-                    if (existing != null) { Place(existing, rect, stamp); existing.Last = now; continue; }
-                    var tr = new Track { Target = dom.Value, Last = now, TextOnly = true, Text = line.Text };
-                    Place(tr, rect, stamp);
-                    _tracks.Add(tr);
-                    PromptLog.Write($"Found a {dom.Value} prompt by its words (\"{norm}\"); the icon wasn't recognised there.");
-                }
-            }
-        }
-        catch (Exception ex) { PromptLog.Write("Prompt text scan failed", ex); _textScanAt = Environment.TickCount64 + 60000; }
-        finally { _textScanBusy = false; }
-    }
-
-    async System.Threading.Tasks.Task RunOcr(Track tr, byte[] data, int w, int h)
-    {
-        try
-        {
-            _ocr ??= Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages()
-                  ?? Windows.Media.Ocr.OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("en-US"));
-            if (_ocr == null)
-            {
-                if (!_ocrFailedLogged) { _ocrFailedLogged = true; PromptLog.Write("Prompt text: Windows has no OCR language installed (Settings > Time & language > Language & region)."); }
-                tr.OcrTries = 99; return;
-            }
-            using var bmp = Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromBuffer(
-                System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(data),
-                Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, w, h, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
-            var res = await _ocr.RecognizeAsync(bmp);
-            string t = CleanOcr(res.Text);
-            lock (_sync) { if (t != null) { tr.Text = t; tr.OcrTries = 0; } else if (tr.Text == null) tr.OcrTries++; }
-            if (t != null && !tr.TextOnly) LearnOrFlag(tr, t);
-            if (t != null && _ocrLogged.Add(tr.Target + "|" + t)) PromptLog.Write($"Prompt text: {tr.Target} -> \"{t}\"");
-        }
-        catch (Exception ex) { if (!_ocrFailedLogged) { _ocrFailedLogged = true; PromptLog.Write("Prompt text reading failed", ex); } tr.OcrTries = 99; }
-        finally { tr.OcrBusy = false; }
     }
 
     static void Place(Track tr, Drw.Rectangle r, long stamp)
@@ -690,7 +480,7 @@ public sealed class PromptDetector : IDisposable
             case OverlayState.Error: return $"Error: {_error} (see crash.log)";
             default:
                 return string.Create(CultureInfo.InvariantCulture,
-                    $"Scanning {_targetDesc}{(WindowCaptureActive ? " (window capture)" : "")}: {ScansPerSec:0.#} scans/s, {AvgScanMs:0.#} ms per scan (capture {CaptureMs:0.#} ms · match {MatchMs:0.#} ms), {IconCount} icons; labels follow in {FollowMs:0.#} ms, {LabelDelayMs:0.#} ms behind the picture, drawn {PromptOverlayWindow.ShownAgeMs:0.#} ms after it{(Flags > 0 ? $" · {Flags} possible misdetection(s), last: {LastFlag}" : "")}");
+                    $"Scanning {_targetDesc}{(WindowCaptureActive ? " (window capture)" : "")}: {ScansPerSec:0.#} scans/s, {AvgScanMs:0.#} ms per scan (capture {CaptureMs:0.#} ms · match {MatchMs:0.#} ms), {IconCount} icons; labels follow in {FollowMs:0.#} ms, {LabelDelayMs:0.#} ms behind the picture, drawn {PromptOverlayWindow.ShownAgeMs:0.#} ms after it");
         }
     }
 
@@ -1097,7 +887,6 @@ public sealed class PromptDetector : IDisposable
             MergeHits(now, thr, c0);
             PublishIfChanged(r);
         }
-        if (set.OverlayReadText) { try { QueueOcr(now); if (set.OverlayDetectByText) QueueTextScan(now, c0); } catch (Exception ex) { PromptLog.Write("Prompt text queue failed", ex); } }
         // The vehicle / sample check (a neural-network pass, 30-100 ms now and then) runs AFTER the labels are published,
         // so it never delays them.
         long h0 = Stopwatch.GetTimestamp();
@@ -1117,7 +906,7 @@ public sealed class PromptDetector : IDisposable
     /// <summary>Template + one size step either side (scan thread only: FullAt's cache isn't thread-safe).</summary>
     void SetSizes(Track tr, Hit hit)
     {
-        tr.Tpl = hit.Tpl; tr.S = hit.S; tr.TextOnly = false;
+        tr.Tpl = hit.Tpl; tr.S = hit.S;
         if (hit.Q < 0 || !hit.S.FullRes) { tr.Sizes = new[] { hit.S }; return; }
         var list = new List<STpl>(3);
         foreach (int q in new[] { hit.Q - 1, hit.Q, hit.Q + 1 })
@@ -1440,8 +1229,7 @@ public sealed class PromptDetector : IDisposable
     /// real button scores 0.83-0.93.)
     /// </summary>
     void Prune(long now) =>
-        _tracks.RemoveAll(t => now - t.Last > (t.TextOnly ? TextHoldMs : HoldMs) || (t.FailSince != 0 && now - t.FailSince > LostMs));
-    const int TextHoldMs = 2500;
+        _tracks.RemoveAll(t => now - t.Last > HoldMs || (t.FailSince != 0 && now - t.FailSince > LostMs));
     const int LostMs = 150;
 
     /// <summary>Sub-pixel offset of a correlation peak (parabola through the neighbours), each in [-0.5, 0.5].</summary>
@@ -1467,7 +1255,7 @@ public sealed class PromptDetector : IDisposable
         var hc = new HashCode();
         hc.Add(r);
         hc.Add(scen, StringComparer.OrdinalIgnoreCase);
-        var shown = _tracks.Where(x => !x.Hidden).ToList();
+        var shown = _tracks;
         foreach (var t in shown.OrderBy(x => x.Target).ThenBy(x => x.Rect.X).ThenBy(x => x.Rect.Y))
         {
             hc.Add(t.Target); hc.Add(t.Rect.Width); hc.Add(t.Rect.Height);
@@ -1481,7 +1269,7 @@ public sealed class PromptDetector : IDisposable
         }
         if (_published && sig == _lastSig) return;
         _published = true; _lastSig = sig;
-        _publish(new PromptSnapshot(r, shown.Select(t => new PromptHit(t.Target, t.Rect, t.Cx, t.Cy, t.Stamp, t.Text)).ToArray(), scen));
+        _publish(new PromptSnapshot(r, shown.Select(t => new PromptHit(t.Target, t.Rect, t.Cx, t.Cy, t.Stamp)).ToArray(), scen));
     }
 
     /// <summary>Fast path: icons are bright glyphs, so only match templates around bright blobs of roughly icon size.</summary>
