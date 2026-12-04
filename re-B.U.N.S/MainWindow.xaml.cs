@@ -772,13 +772,32 @@ public partial class MainWindow : Window
         await CheckForUpdatesAsync(silentIfUpToDate: false);
     }
 
-    async Task CheckForUpdatesAsync(bool silentIfUpToDate)
-    {
-        UpdateBtn.IsEnabled = false;
-        UpdateStatusText.Text = "Checking GitHub for updates...";
-        var (rel, isNewer, err) = await Updater.CheckForUpdateAsync();
-        UpdateBtn.IsEnabled = true;
+    bool _checkingForUpdates;
 
+    async Task CheckForUpdatesAsync(bool silentIfUpToDate, bool sharedPlayPreview = false)
+    {
+        if (_checkingForUpdates) return;
+        _checkingForUpdates = true;
+        bool preview = sharedPlayPreview || Updater.IsSharedPlayPreview;
+        UpdateBtn.IsEnabled = false;
+        UpdateStatusText.Text = preview ? "Checking for Shared Play preview updates..." : "Checking GitHub for updates...";
+
+        try
+        {
+            var (rel, isNewer, err) = preview
+                ? await Updater.CheckForSharedPlayPreviewAsync()
+                : await Updater.CheckForUpdateAsync();
+            ShowUpdateCheckResult(rel, isNewer, err, silentIfUpToDate, preview);
+        }
+        finally
+        {
+            _checkingForUpdates = false;
+            UpdateBtn.IsEnabled = true;
+        }
+    }
+
+    void ShowUpdateCheckResult(ReleaseInfo rel, bool isNewer, string err, bool silentIfUpToDate, bool preview)
+    {
         if (err != null)
         {
             UpdateStatusText.Text = silentIfUpToDate ? "" : "Update check: " + err;
@@ -790,6 +809,12 @@ public partial class MainWindow : Window
 
         if (isNewer && rel != null)
         {
+            if (preview && !Updater.IsSharedPlayPreview)
+            {
+                UpdateStatusText.Text = "";
+                new UpdateWindow(rel) { Owner = this }.ShowDialog();
+                return;
+            }
             _pendingUpdate = rel;
             UpdateBtn.Content = $"⬇ Update to {rel.TagName}";
             UpdateBtn.Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x8A, 0x5A));
@@ -801,7 +826,7 @@ public partial class MainWindow : Window
         {
             UpdateStatusText.Text = "";
             if (!silentIfUpToDate)
-                MessageBox.Show($"You are running the latest version of re-B.U.N.S ({Updater.CurrentVersionString}).\n\nLatest GitHub release: {rel?.TagName ?? Updater.CurrentVersionString}",
+                MessageBox.Show($"No newer {(preview ? "Shared Play preview" : "release")} is available for re-B.U.N.S ({Updater.CurrentVersionString}).",
                     "re-B.U.N.S is Up to Date", MessageBoxButton.OK, MessageBoxImage.Information);
         }
     }
@@ -2125,6 +2150,16 @@ public partial class MainWindow : Window
         btnRow.Children.Add(chkNow);
         btnRow.Children.Add(drvNow);
         c3.Children.Add(btnRow);
+        if (!Updater.IsSharedPlayPreview)
+        {
+            var checkPreview = new Button
+            {
+                Content = "Check for Shared Play preview",
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            checkPreview.Click += async (_, _) => await CheckForUpdatesAsync(silentIfUpToDate: false, sharedPlayPreview: true);
+            c3.Children.Add(checkPreview);
+        }
 
         // Where updates come from: rarely changed, so folded away
         var adv = new StackPanel();

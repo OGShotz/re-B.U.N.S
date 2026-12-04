@@ -147,8 +147,14 @@ public class ReleaseInfo
 
 public static class Updater
 {
+    const string SharedPlaySuffix = "-shared-play-preview";
+
     public static Version CurrentVersion =>
         Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0);
+
+    internal static bool IsSharedPlayPreview =>
+        Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+            .InformationalVersion.StartsWith(CurrentVersion + SharedPlaySuffix, StringComparison.OrdinalIgnoreCase) == true;
 
     public static string CurrentVersionString =>
         CurrentVersion.Revision > 0
@@ -190,14 +196,19 @@ public static class Updater
         return Version.TryParse(clean, out var v) ? new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision)) : new Version(0, 0, 0);
     }
 
-    public static async Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckForUpdateAsync()
+    public static Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckForUpdateAsync() => CheckReleaseAsync(false);
+
+    internal static Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckForSharedPlayPreviewAsync() => CheckReleaseAsync(true);
+
+    static async Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckReleaseAsync(bool preview)
     {
         try
         {
             string repo = AppSettings.ResolveUpdateRepository(AppSettings.Instance.GitHubRepo);
 
             using var http = CreateClient();
-            var resp = await http.GetAsync($"https://api.github.com/repos/{repo}/releases/latest");
+            string path = preview ? "releases?per_page=100" : "releases/latest";
+            using var resp = await http.GetAsync($"https://api.github.com/repos/{repo}/{path}");
             if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
                 return (null, false, "No published releases found on GitHub yet.");
             if (!resp.IsSuccessStatusCode)
@@ -205,46 +216,68 @@ public static class Updater
 
             var json = await resp.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            string tag = root.TryGetProperty("tag_name", out var tn) ? tn.GetString() ?? "" : "";
-            var rawRemote = ParseVersionTag(tag);
-            var remoteVer = new Version(rawRemote.Major, rawRemote.Minor, Math.Max(0, rawRemote.Build), Math.Max(0, rawRemote.Revision));
-            var localVer = new Version(CurrentVersion.Major, CurrentVersion.Minor, Math.Max(0, CurrentVersion.Build), Math.Max(0, CurrentVersion.Revision));
-
-            var info = new ReleaseInfo
-            {
-                TagName = tag,
-                Version = remoteVer,
-                Title = root.TryGetProperty("name", out var nm) && !string.IsNullOrWhiteSpace(nm.GetString()) ? nm.GetString()! : tag,
-                Notes = root.TryGetProperty("body", out var bd) ? bd.GetString() ?? "" : "",
-                PublishedAt = root.TryGetProperty("published_at", out var pa) ? pa.GetString() ?? "" : "",
-                HtmlUrl = root.TryGetProperty("html_url", out var hu) ? hu.GetString() ?? "" : ""
-            };
-
-            if (root.TryGetProperty("assets", out var assets))
-            {
-                foreach (var a in assets.EnumerateArray())
-                {
-                    string aname = a.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-                    if (!aname.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
-                    bool isMainExe = aname.Equals("re-BUNS.exe", StringComparison.OrdinalIgnoreCase);
-                    if (string.IsNullOrEmpty(info.AssetName) || isMainExe)
-                    {
-                        info.AssetName = aname;
-                        info.AssetApiUrl = a.TryGetProperty("url", out var u) ? u.GetString() ?? "" : "";
-                        info.AssetBrowserUrl = a.TryGetProperty("browser_download_url", out var bu) ? bu.GetString() ?? "" : "";
-                        info.AssetSize = a.TryGetProperty("size", out var sz) ? sz.GetInt64() : 0;
-                    }
-                }
-            }
-
-            return (info, remoteVer > localVer, null);
+            var info = preview ? SelectSharedPlayPreview(doc.RootElement) : ReadRelease(doc.RootElement);
+            if (info == null) return (null, false, "No Windows Shared Play preview is available from this update source.");
+            var local = CurrentVersion;
+            var localVersion = new Version(local.Major, local.Minor, Math.Max(0, local.Build), Math.Max(0, local.Revision));
+            return (info, info.Version > localVersion, null);
         }
         catch (Exception ex)
         {
             return (null, false, ex.Message);
         }
+    }
+
+    internal static ReleaseInfo SelectSharedPlayPreview(JsonElement releases)
+    {
+        ReleaseInfo latest = null;
+        foreach (var release in releases.EnumerateArray())
+        {
+            if (!release.TryGetProperty("prerelease", out var prerelease) || prerelease.ValueKind != JsonValueKind.True ||
+                release.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True ||
+                !release.TryGetProperty("tag_name", out var tagName) || tagName.GetString() is not { } tag ||
+                !tag.EndsWith(SharedPlaySuffix, StringComparison.OrdinalIgnoreCase) ||
+                !Version.TryParse(tag[..^SharedPlaySuffix.Length].TrimStart('v', 'V'), out var version) || version.Revision < 0) continue;
+            var info = ReadRelease(release, requireAppAsset: true);
+            if (!string.IsNullOrEmpty(info.AssetName) && info.AssetSize > 0 && (latest == null || info.Version > latest.Version))
+                latest = info;
+        }
+        return latest;
+    }
+
+    static ReleaseInfo ReadRelease(JsonElement root, bool requireAppAsset = false)
+    {
+        string GetString(JsonElement obj, string property) =>
+            obj.TryGetProperty(property, out var value) ? value.GetString() ?? "" : "";
+        string tag = GetString(root, "tag_name");
+        var version = ParseVersionTag(tag);
+        string title = GetString(root, "name");
+        var info = new ReleaseInfo
+        {
+            TagName = tag,
+            Version = new Version(version.Major, version.Minor, Math.Max(0, version.Build), Math.Max(0, version.Revision)),
+            Title = string.IsNullOrWhiteSpace(title) ? tag : title,
+            Notes = GetString(root, "body"),
+            PublishedAt = GetString(root, "published_at"),
+            HtmlUrl = GetString(root, "html_url")
+        };
+        if (!root.TryGetProperty("assets", out var assets)) return info;
+        foreach (var asset in assets.EnumerateArray())
+        {
+            string name = GetString(asset, "name");
+            bool isApp = name.Equals("re-BUNS.exe", StringComparison.OrdinalIgnoreCase);
+            if (!isApp && (requireAppAsset || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))) continue;
+            if (!isApp && !string.IsNullOrEmpty(info.AssetName)) continue;
+            string apiUrl = GetString(asset, "url");
+            string browserUrl = GetString(asset, "browser_download_url");
+            if (requireAppAsset && (apiUrl.Length == 0 && browserUrl.Length == 0 || GetString(asset, "state") != "uploaded")) continue;
+            info.AssetName = name;
+            info.AssetApiUrl = apiUrl;
+            info.AssetBrowserUrl = browserUrl;
+            info.AssetSize = asset.TryGetProperty("size", out var size) ? size.GetInt64() : 0;
+            if (isApp) break;
+        }
+        return info;
     }
 
     public static async Task DownloadAndInstallUpdateAsync(ReleaseInfo rel, Action<double, string> onProgress)
