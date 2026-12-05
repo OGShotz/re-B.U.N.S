@@ -15,12 +15,15 @@ public enum PadTarget
     RStickRotate, // overlay only ("rotate the right stick" prompt, e.g. the key cloner); never sent to the pad
     RStickUpDown, // overlay only ("move the right stick up/down" prompt, e.g. scrolling); never sent to the pad
     Focus,        // presses L3 + R3 together. Its own target, so its key (Caps) is never shown as the L3 / R3 key on the overlay
+    DUpDown,      // overlay only (D-pad up and down on a single prompt)
 }
 
 public static class PadTargets
 {
     /// <summary>Targets a key can be bound to (excludes overlay-only ones).</summary>
-    public static readonly PadTarget[] Bindable = Enum.GetValues<PadTarget>().Where(t => t is not (PadTarget.RStickRotate or PadTarget.RStickUpDown)).ToArray();
+    public static readonly PadTarget[] Bindable = Enum.GetValues<PadTarget>().Where(t => !IsOverlayOnly(t)).ToArray();
+
+    public static bool IsOverlayOnly(PadTarget t) => t is PadTarget.RStickRotate or PadTarget.RStickUpDown or PadTarget.DUpDown;
 }
 
 /// <summary>How the physical key / mouse button triggers the binding.</summary>
@@ -296,9 +299,27 @@ public class Profile
     /// <summary>Presets saved before this version get their bindings rebuilt; newer ones only get additions (3: Caps = Focus).</summary>
     const int RebuildBelowPresetVersion = 2;
 
-    /// <summary>One-time fixes already applied to this saved profile (1: vehicle Handbrake moved to A; 2: L-Shift = Headlights while driving; 3: Bicycle binds; 4: Aircraft binds).</summary>
+    /// <summary>One-time fixes already applied to this saved profile.</summary>
     public int FixLevel { get; set; }
-    public const int CurrentFixLevel = 4;
+    public const int CurrentFixLevel = 5;
+
+    internal void AddScopeZoomBinds()
+    {
+        const string aiming = "Aiming";
+        Add("WheelUp", PadTarget.DUp, "Zoom scope in");
+        Add("WheelDown", PadTarget.DDown, "Zoom scope out");
+
+        void Add(string wheel, PadTarget target, string note)
+        {
+            if (Bindings.Any(b => string.Equals(b.Scenario, aiming, StringComparison.OrdinalIgnoreCase) &&
+                (b.Target == target || InputNames.SameKey(b.Input, wheel)))) return;
+            if (Bindings.Any(b => InputNames.SameKey(b.Input, wheel) &&
+                (string.IsNullOrEmpty(b.Scenario) || string.Equals(b.Scenario, "All", StringComparison.OrdinalIgnoreCase)) &&
+                (b.Target != PadTarget.Y || b.Note != "INTERACT / Cycle (Y)" ||
+                 b.Activator != KeyActivator.Regular || b.Mode != BindMode.Hold || b.Amount != 100))) return;
+            Bindings.Add(new Binding { Input = wheel, Target = target, Note = note, Scenario = aiming });
+        }
+    }
 
     /// <summary>Riding a bike, per game scheme (bicycle controls: Default RT pedal / LT brake / B bunnyhop / A sprint / L3 bell;
     /// Classic A pedal+sprint / RT front brake / LT rear brake / X bunnyhop; Left-Handed mirrors and swaps Bell (A) with
@@ -382,6 +403,8 @@ public class Profile
         // 4: flight controls (before, a helicopter or plane used the car binds)
         if (FixLevel < 4 && !Bindings.Any(b => b.Scenario == "Aircraft"))
             Bindings.AddRange(AircraftBinds(SchemeId));
+        if (FixLevel < 5 && LayoutId != GtaLayoutId.Custom)
+            AddScopeZoomBinds();
         if (FixLevel < 1)
         foreach (var b in Bindings.Where(b => b.Scenario == V))
         {
@@ -833,6 +856,7 @@ public class Profile
         };
         void B(string k, PadTarget t, string n = "", KeyActivator act = KeyActivator.Regular, BindMode mode = BindMode.Hold, string sc = "All") =>
             p.Bindings.Add(new Binding { Input = k, Target = t, Note = n, Activator = act, Mode = mode, Scenario = sc });
+        p.AddScopeZoomBinds();
 
         if (id == GtaLayoutId.ReBuns)
         {

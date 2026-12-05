@@ -257,7 +257,7 @@ public sealed class PromptIconStore
     }
 
     /// <summary>Bump when the icons in re-B.U.N.S/PromptIcons change so existing installs get the new set.</summary>
-    public const int BundledVersion = 6; // 2: L3/R3 re-cut with their arrow; 3: right stick down (hotwiring) + rotate (key cloner); 4: right stick up/down (scrolling); 5: PlayStation 5 glyphs (gta6menu_ps_*); 6: PS5 touchpad dropped (a plain white shape: matched bright patches everywhere)
+    public const int BundledVersion = 7;
     const int BundledTeachHeight = 2160; // the built-in icons were cut from a 3840x2160 capture
 
     /// <summary>
@@ -316,12 +316,13 @@ public sealed class PromptIconStore
 
     /// <summary>
     /// Only the icons for the selected controller: the game shows one glyph family at a time, and matching both let a
-    /// PS5 icon win on an Xbox prompt (e.g. Y labelled with another button's key). The right-stick motion icons are shared.
+    /// PS5 icon win on an Xbox prompt (e.g. Y labelled with another button's key). Motion and combined zoom icons are shared.
     /// </summary>
     public PromptIcon[] Snapshot(ControllerType type)
     {
         bool ps = type == ControllerType.PlayStation;
-        return Snapshot().Where(i => IsPs(i.File) == ps || i.File.StartsWith("gta6menu_RStick", StringComparison.OrdinalIgnoreCase)).ToArray();
+        return Snapshot().Where(i => IsPs(i.File) == ps || i.Target == PadTarget.DUpDown ||
+            i.File.StartsWith("gta6menu_RStick", StringComparison.OrdinalIgnoreCase)).ToArray();
     }
     static bool IsPs(string file) => file.StartsWith("gta6menu_ps_", StringComparison.OrdinalIgnoreCase);
     static bool IsBuiltIn(string file) => file.StartsWith("gta6menu_", StringComparison.OrdinalIgnoreCase);
@@ -746,7 +747,8 @@ public sealed class PromptDetector : IDisposable
 
     readonly record struct Hit(Tpl Tpl, Drw.Rectangle Rect, double Score, STpl S, int Q = -1);
     readonly List<Hit> _hits = new(), _kept = new();
-    readonly List<(Cv.Rect Box, double Dist, bool RawOnly)> _cands = new();
+    enum CandidateSource { Dilated, Raw, ZoomArm }
+    readonly List<(Cv.Rect Box, double Dist, CandidateSource Source)> _cands = new();
     bool _loggedCandCap;
 
     static bool Fits(Cv.Mat tpl, int bw, int bh) =>
@@ -1187,6 +1189,7 @@ public sealed class PromptDetector : IDisposable
     /// </summary>
     void FollowIcon(Track tr, Drw.Rectangle roi, Cv.Mat grayRoi, Cv.Point colorOffset, double thrKeep, long now, long stamp)
     {
+        if (tr.Target == PadTarget.DUpDown) thrKeep = Math.Max(thrKeep, ZoomMinScore);
         double bestScore = -1; STpl bestSt = null; double bx = 0, by = 0;
         var sizes = tr.Sizes ?? new[] { tr.S };
         foreach (var st in sizes)
@@ -1338,7 +1341,21 @@ public sealed class PromptDetector : IDisposable
             double best = double.MaxValue;
             foreach (var t in _tpls)
                 if ((!rawOnly || !IsDpad(t)) && BlobScale(t, box, out double sc)) best = Math.Min(best, Math.Abs(Math.Log(sc)));
-            if (best < double.MaxValue) _cands.Add((box, best, rawOnly));
+            if (best < double.MaxValue) _cands.Add((box, best, rawOnly ? CandidateSource.Raw : CandidateSource.Dilated));
+        }
+        var zoom = _tpls.FirstOrDefault(t => t.Icon.Target == PadTarget.DUpDown);
+        if (zoom != null)
+        {
+            // At smaller stream sizes the 5x5 dilation merges the two bright arms. Anchor
+            // the combined template on one of the original contours in that case.
+            foreach (var contour in contoursRaw)
+            {
+                var arm = Cv.Cv2.BoundingRect(contour);
+                if (arm.Width < 3 || arm.Height < 3) continue;
+                var box = new Cv.Rect(arm.X - 2, arm.Y - 2, arm.Width + 4, arm.Height + 4);
+                if (BlobScale(zoom, box, out double scale) && HasOtherZoomArm(arm, bright))
+                    _cands.Add((box, Math.Abs(Math.Log(scale)), CandidateSource.ZoomArm));
+            }
         }
         if (_cands.Count > MaxCandidates)
         {
@@ -1351,14 +1368,24 @@ public sealed class PromptDetector : IDisposable
         if (cands.Length < 8)
         {
             var one = new MatchBuf();
-            foreach (var (box, _, rawOnly) in cands) MatchOne(box, rawOnly, thr, one);
+            foreach (var (box, _, source) in cands) MatchOne(box, source, thr, one);
             one.Res.Dispose();
         }
         else
             // each candidate is independent: spread them over a few threads (scan time was 150-270 ms in busy scenes)
             System.Threading.Tasks.Parallel.ForEach(cands,
                 new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount - 2, 2, 8) },
-                () => new MatchBuf(), (c, _, buf) => { MatchOne(c.Box, c.RawOnly, thr, buf); return buf; }, b => b.Res.Dispose());
+                () => new MatchBuf(), (c, _, buf) => { MatchOne(c.Box, c.Source, thr, buf); return buf; }, b => b.Res.Dispose());
+    }
+
+    bool HasOtherZoomArm(Cv.Rect arm, double bright)
+    {
+        int x = arm.X + arm.Width / 2, y = arm.Y + arm.Height / 2;
+        int distance = arm.Width + arm.Height;
+        for (int d = Math.Max(3, distance - 2); d <= distance + arm.Width; d++)
+            if ((y - d >= 0 && _small.At<byte>(y - d, x) > bright) ||
+                (y + d < _small.Height && _small.At<byte>(y + d, x) > bright)) return true;
+        return false;
     }
 
     sealed class MatchBuf
@@ -1368,14 +1395,15 @@ public sealed class PromptDetector : IDisposable
         public readonly Dictionary<PadTarget, (double S, Drw.Rectangle R, Tpl T, int Q)> Per = new();
     }
 
-    void MatchOne(Cv.Rect box, bool rawOnly, double thr, MatchBuf buf)
+    void MatchOne(Cv.Rect box, CandidateSource source, double thr, MatchBuf buf)
     {
         var res = buf.Res; var rough = buf.Rough; var per = buf.Per;
         // Stage 1: rough ranking at scan scale.
         rough.Clear();
         foreach (var t in _tpls)
         {
-            if (rawOnly && IsDpad(t)) continue;
+            if (source == CandidateSource.Raw && IsDpad(t) ||
+                source == CandidateSource.ZoomArm && t.Icon.Target != PadTarget.DUpDown) continue;
             if (!BlobScale(t, box, out double sc)) continue;
             int q = (int)Math.Round(sc * ScaleSteps);
             var st = ScaledAt(t, q);
@@ -1384,7 +1412,7 @@ public sealed class PromptDetector : IDisposable
             int ex = box.X - (int)Math.Round(t.Blob.X * sq), ey = box.Y - (int)Math.Round(t.Blob.Y * sq);
             // D-pad icons are one small white arm on a plain grey cross: almost any small bright square in the
             // game has that shape and correlates well. Their absolute grey/white levels must match too.
-            if (IsDpad(t) && LevelDiff(_small, ex, ey, st, 1) > DpadLevelGateRough) continue;
+            if (source != CandidateSource.ZoomArm && IsDpad(t) && LevelDiff(_small, ex, ey, st, 1) > DpadLevelGateRough) continue;
             var roiR = Clamp(new Cv.Rect(ex - 2, ey - 2, st.Img.Width + 4, st.Img.Height + 4), _small);
             if (roiR.Width < st.Img.Width || roiR.Height < st.Img.Height) continue;
             using var roi = new Cv.Mat(_small, roiR);
@@ -1400,7 +1428,8 @@ public sealed class PromptDetector : IDisposable
         for (int i = 0; i < nFine; i++)
         {
             var (t, q0, _) = rough[i];
-            for (int q = q0 - 1; q <= q0 + 1; q++)
+            int sizeMargin = source == CandidateSource.ZoomArm ? 2 : 1;
+            for (int q = q0 - sizeMargin; q <= q0 + sizeMargin; q++)
             {
                 var st = FullAt(t, q);
                 if (st == null) continue;
@@ -1415,6 +1444,7 @@ public sealed class PromptDetector : IDisposable
                 if (v >= thr && !t.Red && IsRedBadge(_scanColor, patch)) continue;
                 if (IsDpad(t) && LevelDiff(_gray, roiR.X + l.X, roiR.Y + l.Y, st, 0) > DpadLevelGate) v = 0;
                 var target = t.Icon.Target;
+                if (target == PadTarget.DUpDown && v < ZoomMinScore) continue;
                 if (!per.TryGetValue(target, out var cur) || v > cur.S)
                     per[target] = (v, new Drw.Rectangle(roiR.X + l.X, roiR.Y + l.Y, st.Img.Width, st.Img.Height), t, q);
             }
@@ -1468,8 +1498,9 @@ public sealed class PromptDetector : IDisposable
     // Tuned on a live 1080p capture of the stream (real D-pads differ from the template by 11-22 levels after
     // compression) and a prompt-free cluttered scene (stays at 0 false D-pads).
     const double DpadLevelGateRough = 45, DpadLevelGate = 30, DpadMinScore = 0.80;
+    const double ZoomMinScore = 0.88;
 
-    static bool IsDpad(Tpl t) => t.Icon.Target is PadTarget.DUp or PadTarget.DDown or PadTarget.DLeft or PadTarget.DRight;
+    static bool IsDpad(Tpl t) => t.Icon.Target is PadTarget.DUp or PadTarget.DDown or PadTarget.DLeft or PadTarget.DRight or PadTarget.DUpDown;
 
     // "R" disc prompts (hotwire: right stick down, key cloner: rotate) are a letter in a white disc, like B / A / X / Y.
     // Measured: the plain R disc scores 0.67-0.75 on real B / A / X icons, the real icons score 0.9+.
@@ -1807,6 +1838,13 @@ public sealed class PromptOverlayWindow : Window
 
     (string Text, bool Unmapped, List<string> Keys, bool Combo) LabelFor(PadTarget t, string scenario)
     {
+        if (t == PadTarget.DUpDown)
+        {
+            var keysForZoom = new[] { PadTarget.DUp, PadTarget.DDown }
+                .Select(direction => BoundKeys(direction, scenario).Keys.FirstOrDefault() ?? "?").ToList();
+            return (string.Join(" / ", keysForZoom), keysForZoom.All(key => key == "?"), keysForZoom, false);
+        }
+
         var (text, unmapped, keys) = BoundKeys(t, scenario);
         if (!unmapped) return (text, false, keys, false);
         // A stick direction with no key bound is done with the mouse (stick-hold key + move the mouse that way).

@@ -102,7 +102,28 @@ Check("Selected-key filtering understands aliases", () =>
     Require(BindingCheck.Run(p, "Return").Single().Inputs.Contains("Enter"));
 });
 Check("Engine-ignored bindings do not create false conflicts", () =>
-    Require(Issues(Bind("Q", PadTarget.None), Bind("Q", PadTarget.RStickRotate), Bind("Q", PadTarget.A)).Count == 0));
+    Require(Issues(Bind("Q", PadTarget.None), Bind("Q", PadTarget.RStickRotate), Bind("Q", PadTarget.DUpDown), Bind("Q", PadTarget.A)).Count == 0));
+Check("Built-in presets scroll to zoom while aiming", () =>
+{
+    foreach (var layout in new[] { GtaLayoutId.ReBuns, GtaLayoutId.Default, GtaLayoutId.Classic, GtaLayoutId.LeftHanded })
+    {
+        var profile = Profile.CreateGta6Preset(layout);
+        Require(profile.Bindings.Single(b => b.Input == "WheelUp" && b.Scenario == "Aiming").Target == PadTarget.DUp);
+        Require(profile.Bindings.Single(b => b.Input == "WheelDown" && b.Scenario == "Aiming").Target == PadTarget.DDown);
+        Require(profile.Bindings.Any(b => b.Input == "WheelUp" && b.Scenario != "Aiming" && b.Target == PadTarget.Y));
+    }
+});
+Check("Scope zoom additions preserve customized bindings", () =>
+{
+    var profile = new Profile { Bindings = new() { Bind("WheelUp", PadTarget.X, "All"), Bind("OemMinus", PadTarget.DDown, "Aiming") } };
+    profile.AddScopeZoomBinds();
+    Require(profile.Bindings.Count == 2);
+    var preset = Profile.CreateGta6Preset(GtaLayoutId.Default);
+    preset.Bindings.RemoveAll(b => b.Scenario == "Aiming");
+    preset.AddScopeZoomBinds();
+    preset.AddScopeZoomBinds();
+    Require(preset.Bindings.Count(b => b.Scenario == "Aiming" && b.Target is PadTarget.DUp or PadTarget.DDown) == 2);
+});
 Check("Old prompt text settings no longer enter the app", () =>
 {
     const string oldSettings = """

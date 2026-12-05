@@ -35,7 +35,7 @@ public static class BindingCheck
             for (int i = 0; i < Math.Min(8, slots.Length); i++)
                 if (KeyboardKey(slots[i])) hot.Add((slots[i], $"Loadout slot {i + 1} shortcut"));
         }
-        var binds = p.Bindings.Where(b => b.Target is not (PadTarget.None or PadTarget.RStickRotate or PadTarget.RStickUpDown) && InputNames.ToCode(b.Input) > 0).ToList();
+        var binds = p.Bindings.Where(b => b.Target != PadTarget.None && !PadTargets.IsOverlayOnly(b.Target) && InputNames.ToCode(b.Input) > 0).ToList();
 
         // 1) a hotkey is consumed by the app, so a binding on the same key never fires
         foreach (var b in binds)
