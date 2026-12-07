@@ -201,7 +201,7 @@ public sealed class Engine : IDisposable
     // Cached hotkey VK codes (0 = disabled)
     volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkBicycle, _hkAircraft, _hkLock, _hkStop, _hkHold;
     volatile int _hkMap;
-    volatile bool _mapHeld;
+    volatile bool _mapControlsOn;
     long _mapZoomInUntil, _mapZoomOutUntil;
     volatile bool _stickHold; // stick-hold key is down: the mouse places the stick and it stays there
 
@@ -232,7 +232,7 @@ public sealed class Engine : IDisposable
         _hkBicycle = HotkeyCode(s.HotkeyBicycle);
         _hkAircraft = HotkeyCode(s.HotkeyAircraft);
         int map = HotkeyCode(s.HotkeyMap);
-        if (map != _hkMap) _mapHeld = false;
+        if (map != _hkMap) _mapControlsOn = false;
         _hkMap = map;
         _hkLock = HotkeyCode(s.HotkeyLock);
         _hkLockTilde = InputNames.SameKey(s.HotkeyLock, "Oemtilde");
@@ -390,7 +390,7 @@ public sealed class Engine : IDisposable
         Array.Clear(_down);
         Array.Clear(_isDoubleTapHold);
         _stickHold = false;
-        _mapHeld = false;
+        _mapControlsOn = false;
         Locked = v;
         Native.SetSystemCursorHidden(Active);
         StateChanged?.Invoke();
@@ -585,12 +585,12 @@ public sealed class Engine : IDisposable
 
         if (_hkMap != 0 && code == _hkMap && (Active || _swallowedDown[code]))
         {
-            if (!_mapHeld && isDown)
+            if (Active && isDown && !_swallowedDown[code])
             {
+                _mapControlsOn = !_mapControlsOn;
                 Volatile.Write(ref _mapZoomInUntil, 0);
                 Volatile.Write(ref _mapZoomOutUntil, 0);
             }
-            _mapHeld = Active && isDown;
             _swallowedDown[code] = isDown;
             return (IntPtr)1;
         }
@@ -670,7 +670,7 @@ public sealed class Engine : IDisposable
             return (IntPtr)1;
         }
 
-        if (Active && _mapHeld && msg == Native.WM_MOUSEWHEEL)
+        if (Active && _mapControlsOn && msg == Native.WM_MOUSEWHEEL)
         {
             long until = Environment.TickCount64 + 100;
             Volatile.Write(ref _mapZoomInUntil, code == InputNames.WheelUp ? until : 0);
@@ -898,7 +898,7 @@ public sealed class Engine : IDisposable
 
                 int dx = Interlocked.Exchange(ref _accX, 0), dy = Interlocked.Exchange(ref _accY, 0);
                 var ms = p.Mouse;
-                bool panning = active && _mapHeld;
+                bool panning = active && _mapControlsOn;
                 var mouseStick = panning ? MouseStick.Left : ms.Stick;
                 if (panning != wasPanning)
                 {

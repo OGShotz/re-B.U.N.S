@@ -1924,7 +1924,7 @@ public partial class MainWindow : Window
         AddItem("Lock / Unlock", false, true, () => s.HotkeyLock, v => s.HotkeyLock = v);
         AddItem("Stop", true, false, () => s.HotkeyStop, v => s.HotkeyStop = v);
         AddItem("Map controls", false, false, () => s.HotkeyMap, v => s.HotkeyMap = v,
-            tip: "With the map open, hold this key and move the mouse to pan. Scroll up to zoom in or down to zoom out.");
+            tip: "With the map open, press once to enable mouse pan and wheel zoom. Press again to return to normal controls.");
         AddItem("Stick hold", false, false, () => s.HotkeyStickHold, v => s.HotkeyStickHold = v, allowMouse: true,
             tip: "While held, the mouse moves the stick like your thumb and it stays there instead of springing back to centre.\n" +
                  "Hotwiring: hold it and move the mouse down. Key cloner: hold it and move the mouse in circles.");
