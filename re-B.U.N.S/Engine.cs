@@ -200,6 +200,9 @@ public sealed class Engine : IDisposable
 
     // Cached hotkey VK codes (0 = disabled)
     volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkBicycle, _hkAircraft, _hkLock, _hkStop, _hkHold;
+    volatile int _hkMap;
+    volatile bool _mapHeld;
+    long _mapZoomInUntil, _mapZoomOutUntil;
     volatile bool _stickHold; // stick-hold key is down: the mouse places the stick and it stays there
 
     // ---- Weapon wheel number keys: 1-8 = Loadout slot (hold the wheel button, push the stick toward the slot, release) ----
@@ -228,6 +231,9 @@ public sealed class Engine : IDisposable
         _hkAiming = HotkeyCode(s.HotkeyAiming);
         _hkBicycle = HotkeyCode(s.HotkeyBicycle);
         _hkAircraft = HotkeyCode(s.HotkeyAircraft);
+        int map = HotkeyCode(s.HotkeyMap);
+        if (map != _hkMap) _mapHeld = false;
+        _hkMap = map;
         _hkLock = HotkeyCode(s.HotkeyLock);
         _hkLockTilde = InputNames.SameKey(s.HotkeyLock, "Oemtilde");
         _hkLockWin = s.LockAlsoWindowsKey || _hkLock == 0x5B || _hkLock == 0x5C;
@@ -384,6 +390,7 @@ public sealed class Engine : IDisposable
         Array.Clear(_down);
         Array.Clear(_isDoubleTapHold);
         _stickHold = false;
+        _mapHeld = false;
         Locked = v;
         Native.SetSystemCursorHidden(Active);
         StateChanged?.Invoke();
@@ -576,6 +583,18 @@ public sealed class Engine : IDisposable
             return (IntPtr)1;
         }
 
+        if (_hkMap != 0 && code == _hkMap && (Active || _swallowedDown[code]))
+        {
+            if (!_mapHeld && isDown)
+            {
+                Volatile.Write(ref _mapZoomInUntil, 0);
+                Volatile.Write(ref _mapZoomOutUntil, 0);
+            }
+            _mapHeld = Active && isDown;
+            _swallowedDown[code] = isDown;
+            return (IntPtr)1;
+        }
+
         // Stick hold (keyboard key variant)
         int hkHold = _hkHold;
         if (hkHold != 0 && code == hkHold && (Active || _stickHold || _swallowedDown[code]))
@@ -648,6 +667,14 @@ public sealed class Engine : IDisposable
             Capture = null;
             if (code < 0x100) _swallowedDown[code] = true;
             cap(InputNames.ToName(code));
+            return (IntPtr)1;
+        }
+
+        if (Active && _mapHeld && msg == Native.WM_MOUSEWHEEL)
+        {
+            long until = Environment.TickCount64 + 100;
+            Volatile.Write(ref _mapZoomInUntil, code == InputNames.WheelUp ? until : 0);
+            Volatile.Write(ref _mapZoomOutUntil, code == InputNames.WheelDown ? until : 0);
             return (IntPtr)1;
         }
 
@@ -728,6 +755,7 @@ public sealed class Engine : IDisposable
         var sw = Stopwatch.StartNew();
         double last = 0, vx = 0, vy = 0;
         var mouseVel = new MouseVelocity();
+        bool wasPanning = false;
         double hx = 0, hy = 0; bool holding = false; // stick-hold position (unit circle)
         double fcx = 0, fcy = 0;                      // flick carry: turn owed beyond full stick (stick-units x ms)
         double steerX = 0, gasRt = 0;                 // eased steering / gas for the driving-feel settings
@@ -870,7 +898,21 @@ public sealed class Engine : IDisposable
 
                 int dx = Interlocked.Exchange(ref _accX, 0), dy = Interlocked.Exchange(ref _accY, 0);
                 var ms = p.Mouse;
-                if (active && ms.Stick != MouseStick.None && _stickHold)
+                bool panning = active && _mapHeld;
+                var mouseStick = panning ? MouseStick.Left : ms.Stick;
+                if (panning != wasPanning)
+                {
+                    mouseVel.Reset();
+                    fcx = fcy = 0;
+                    holding = false;
+                    wasPanning = panning;
+                }
+                if (panning)
+                {
+                    if (tick < Volatile.Read(ref _mapZoomInUntil)) rt = 1;
+                    if (tick < Volatile.Read(ref _mapZoomOutUntil)) lt = 1;
+                }
+                if (active && !panning && ms.Stick != MouseStick.None && _stickHold)
                 {
                     // Stick hold: the mouse moves the stick like a thumb and it STAYS there (no spring back to centre).
                     // Hold down -> stays fully down (hotwiring); move in circles -> the stick rotates along its edge
@@ -882,7 +924,7 @@ public sealed class Engine : IDisposable
                     if (ms.Stick == MouseStick.Right) { rx = Math.Clamp(rx + hx, -1, 1); ry = Math.Clamp(ry + hy, -1, 1); Circle(ref rx, ref ry); }
                     else { lx = Math.Clamp(lx + hx, -1, 1); ly = Math.Clamp(ly + hy, -1, 1); Circle(ref lx, ref ly); }
                 }
-                else if (active && ms.Stick != MouseStick.None)
+                else if (active && mouseStick != MouseStick.None)
                 {
                     if (holding) { holding = false; hx = hy = 0; }
                     // Mouse speed over a short rolling window (see MouseVelocity): low lag, no coasting after the
@@ -890,12 +932,12 @@ public sealed class Engine : IDisposable
                     (vx, vy) = mouseVel.Step(now, dx, dy, ms.SmoothingMs);
 
                     double ix = vx * ms.SensitivityX / 60.0, iy = -vy * ms.SensitivityY / 60.0;
-                    if (ms.InvertY) iy = -iy;
+                    if (!panning && ms.InvertY) iy = -iy;
                     double mag = Math.Sqrt(ix * ix + iy * iy);
                     // Turn intent u along (dx, dy): may exceed full stick (1) on fast flicks.
                     double u = mag > 0.003 ? Math.Pow(mag, Math.Max(0.1, ms.Curve)) : 0;
                     double ux = mag > 0.003 ? ix / mag * u : 0, uy = mag > 0.003 ? iy / mag * u : 0;
-                    double carryMax = Math.Clamp(ms.FlickCarryMs, 0, 1000);
+                    double carryMax = panning ? 0 : Math.Clamp(ms.FlickCarryMs, 0, 1000);
                     if (carryMax <= 0) { fcx = fcy = 0; }
                     else
                     {
@@ -927,7 +969,7 @@ public sealed class Engine : IDisposable
                         double ad = Math.Clamp(ms.AntiDeadzone, 0, 95) / 100.0;
                         double outMag = Math.Min(1, ad + (1 - ad) * c);
                         double ox = ux / u * outMag, oy = uy / u * outMag;
-                        if (ms.Stick == MouseStick.Right)
+                        if (mouseStick == MouseStick.Right)
                         {
                             rx = Math.Clamp(rx + ox, -1, 1);
                             ry = Math.Clamp(ry + oy, -1, 1);
@@ -943,7 +985,7 @@ public sealed class Engine : IDisposable
 
                 // Recoil compensation: pull the look stick down while firing (aiming / on foot only).
                 double recoil = Math.Clamp(AppSettings.Instance.RecoilPull, 0, 60) / 100.0;
-                if (active && recoil > 0 && rt > 0.3 && ms.Stick != MouseStick.None &&
+                if (active && !panning && recoil > 0 && rt > 0.3 && ms.Stick != MouseStick.None &&
                     (CurrentScenario.Equals("Aiming", StringComparison.OrdinalIgnoreCase) || CurrentScenario.Equals("On Foot", StringComparison.OrdinalIgnoreCase)))
                 {
                     if (ms.Stick == MouseStick.Right) ry = Math.Clamp(ry - recoil, -1, 1); else ly = Math.Clamp(ly - recoil, -1, 1);

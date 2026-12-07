@@ -19,7 +19,7 @@ public static class BindingCheck
         {
             (s.HotkeyOnFoot, "On Foot scenario hotkey"), (s.HotkeyVehicles, "Vehicles scenario hotkey"), (s.HotkeyMelee, "Melee scenario hotkey"),
             (s.HotkeyAiming, "Aiming scenario hotkey"), (s.HotkeyBicycle, "Bicycle scenario hotkey"), (s.HotkeyAircraft, "Aircraft scenario hotkey"),
-            (s.HotkeyLock, "Lock / Unlock hotkey")
+            (s.HotkeyLock, "Lock / Unlock hotkey"), (s.HotkeyMap, "Map controls hotkey")
         };
         hot.RemoveAll(h => !KeyboardKey(h.Key));
         if (!s.StopRequiresCtrlAlt && KeyboardKey(s.HotkeyStop)) hot.Add((s.HotkeyStop, "Stop hotkey"));

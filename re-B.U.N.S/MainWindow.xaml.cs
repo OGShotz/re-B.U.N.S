@@ -216,6 +216,7 @@ public partial class MainWindow : Window
         if (Is(s.HotkeyAiming)) return "Aiming";
         if (Is(s.HotkeyBicycle)) return "Bicycle";
         if (Is(s.HotkeyAircraft)) return "Aircraft";
+        if (Is(s.HotkeyMap)) return "Map controls";
         if (Is(s.HotkeyStickHold)) return "Stick hold";
         if (s.WeaponWheelKeys && (s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys()).Any(Is)) return "Weapon wheel slot";
         return null;
@@ -223,7 +224,7 @@ public partial class MainWindow : Window
 
     static string HotkeyBadge(string role) => role switch
     {
-        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Bicycle" => "BIKE", "Aircraft" => "FLY", "Stop" => "STOP", "Stick hold" => "HOLD", "Weapon wheel slot" => "SLOT", _ => "KEY"
+        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Bicycle" => "BIKE", "Aircraft" => "FLY", "Stop" => "STOP", "Map controls" => "MAP", "Stick hold" => "HOLD", "Weapon wheel slot" => "SLOT", _ => "KEY"
     };
 
     static string LockButtonText()
@@ -1922,6 +1923,8 @@ public partial class MainWindow : Window
         AddItem("Aircraft", false, false, () => s.HotkeyAircraft, v => s.HotkeyAircraft = v);
         AddItem("Lock / Unlock", false, true, () => s.HotkeyLock, v => s.HotkeyLock = v);
         AddItem("Stop", true, false, () => s.HotkeyStop, v => s.HotkeyStop = v);
+        AddItem("Map controls", false, false, () => s.HotkeyMap, v => s.HotkeyMap = v,
+            tip: "With the map open, hold this key and move the mouse to pan. Scroll up to zoom in or down to zoom out.");
         AddItem("Stick hold", false, false, () => s.HotkeyStickHold, v => s.HotkeyStickHold = v, allowMouse: true,
             tip: "While held, the mouse moves the stick like your thumb and it stays there instead of springing back to centre.\n" +
                  "Hotwiring: hold it and move the mouse down. Key cloner: hold it and move the mouse in circles.");
