@@ -421,9 +421,80 @@ public sealed class Engine : IDisposable
         var mod = Native.GetModuleHandle(null);
         _kbHook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _kbProc, mod, 0);
         _msHook = Native.SetWindowsHookEx(Native.WH_MOUSE_LL, _msProc, mod, 0);
-        while (Native.GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { }
+        SetupRawMouse(mod);
+        while (Native.GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0) Native.DispatchMessage(ref msg);
         Native.UnhookWindowsHookEx(_kbHook);
         Native.UnhookWindowsHookEx(_msHook);
+        if (_rawWnd != IntPtr.Zero)
+        {
+            var rid = new[] { new Native.RAWINPUTDEVICE { usUsagePage = 1, usUsage = 2, dwFlags = Native.RIDEV_REMOVE, hwndTarget = IntPtr.Zero } };
+            Native.RegisterRawInputDevices(rid, 1, (uint)System.Runtime.InteropServices.Marshal.SizeOf<Native.RAWINPUTDEVICE>());
+            Native.DestroyWindow(_rawWnd);
+        }
+    }
+
+    // ---- Raw Input mouse (optional): hardware counts instead of the hook's accelerated cursor position ----
+    IntPtr _rawWnd;
+    volatile bool _rawReady;
+    Native.WndProcDelegate _rawWndProc;
+
+    /// <summary>True when the Raw Input window is registered, so the "Use raw mouse input" setting can take effect.</summary>
+    public bool RawMouseAvailable => _rawReady;
+
+    void SetupRawMouse(IntPtr mod)
+    {
+        try
+        {
+            _rawWndProc = RawWndProc;
+            var wc = new Native.WNDCLASSEX
+            {
+                cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<Native.WNDCLASSEX>(),
+                lpfnWndProc = System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(_rawWndProc),
+                hInstance = mod,
+                lpszClassName = "ReBunsRawMouse"
+            };
+            Native.RegisterClassEx(ref wc); // 0 when already registered; creating the window below still works
+            _rawWnd = Native.CreateWindowEx(0, wc.lpszClassName, "", 0, 0, 0, 0, 0, Native.HWND_MESSAGE, IntPtr.Zero, mod, IntPtr.Zero);
+            if (_rawWnd == IntPtr.Zero) return;
+            // INPUTSINK: keep receiving while another window (the game or the stream window) has focus.
+            var rid = new[] { new Native.RAWINPUTDEVICE { usUsagePage = 1, usUsage = 2, dwFlags = Native.RIDEV_INPUTSINK, hwndTarget = _rawWnd } };
+            if (!Native.RegisterRawInputDevices(rid, 1, (uint)System.Runtime.InteropServices.Marshal.SizeOf<Native.RAWINPUTDEVICE>()))
+            {
+                Native.DestroyWindow(_rawWnd);
+                _rawWnd = IntPtr.Zero;
+                return;
+            }
+            _rawReady = true;
+        }
+        catch { _rawReady = false; }
+    }
+
+    unsafe IntPtr RawWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == Native.WM_INPUT && _rawReady && Active && AppSettings.Instance.RawMouseInput)
+        {
+            uint size = 0, hdr = (uint)sizeof(Native.RAWINPUTHEADER);
+            if (Native.GetRawInputData(lParam, Native.RID_INPUT, IntPtr.Zero, ref size, hdr) == 0 && size is > 0 and <= 128)
+            {
+                byte* buf = stackalloc byte[(int)size];
+                if (Native.GetRawInputData(lParam, Native.RID_INPUT, (IntPtr)buf, ref size, hdr) == size)
+                {
+                    var h = *(Native.RAWINPUTHEADER*)buf;
+                    // hDevice 0 = injected by software (like the hook's injected check), relative moves only.
+                    if (h.dwType == Native.RIM_TYPEMOUSE && h.hDevice != IntPtr.Zero)
+                    {
+                        var m = *(Native.RAWMOUSE*)(buf + hdr);
+                        if ((m.usFlags & Native.MOUSE_MOVE_ABSOLUTE) == 0 && (m.lLastX != 0 || m.lLastY != 0))
+                        {
+                            Interlocked.Add(ref _accX, m.lLastX);
+                            Interlocked.Add(ref _accY, m.lLastY);
+                            Volatile.Write(ref _lastMoveTick, Environment.TickCount64);
+                        }
+                    }
+                }
+            }
+        }
+        return Native.DefWindowProc(hWnd, msg, wParam, lParam); // required for WM_INPUT cleanup
     }
 
     unsafe IntPtr KbHook(int n, IntPtr w, IntPtr l)
@@ -624,7 +695,9 @@ public sealed class Engine : IDisposable
 
             int dx = m.pt.X - _centerPt.X;
             int dy = m.pt.Y - _centerPt.Y;
-            if (dx != 0 || dy != 0)
+            // Raw mode: Raw Input supplies the counts (RawWndProc); the hook just keeps the cursor parked.
+            bool useRaw = _rawReady && AppSettings.Instance.RawMouseInput;
+            if (!useRaw && (dx != 0 || dy != 0))
             {
                 Interlocked.Add(ref _accX, dx);
                 Interlocked.Add(ref _accY, dy);

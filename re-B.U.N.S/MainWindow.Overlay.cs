@@ -202,6 +202,7 @@ public partial class MainWindow
         }
         c.Children.Add(presetRow);
         addCheck(c, "Edge-aware sharpening (AMD CAS, like Edge's Clarity Boost) - adds about one frame of delay", s.StreamSharpenEnhanced, v => { s.StreamSharpenEnhanced = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
+        addCheck(c, "Smooth 30 fps streams to 60 fps (experimental, adds display delay)", s.StreamSmoothing, v => { s.StreamSmoothing = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
         addCheck(c, "Sharpen dark scenes less (compression noise shows most there)", s.StreamAutoSharpen, v => { s.StreamAutoSharpen = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
         c.Children.Add(Hint("Crisper edges on the stream's video. It can't add detail the stream's compression removed, and too much looks harsh. Use the Xbox window to judge it live."));
 

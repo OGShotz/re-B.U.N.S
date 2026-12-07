@@ -40,7 +40,7 @@
     var vf = (S.simpleOn ? 'url(#rb-sharp) ' : '') + look;
     if (!vf.trim() && !look) { if (st) st.remove(); return; }
     if (!st) { st = document.createElement('style'); st.id = 'rb-sharp-style'; document.head.appendChild(st); }
-    st.textContent = 'video{filter:' + (vf.trim() || 'none') + ' !important}#rb-cas{filter:' + (look || 'none') + '}';
+    st.textContent = 'video,#rb-smooth{filter:' + (vf.trim() || 'none') + ' !important}#rb-cas{filter:' + (look || 'none') + '}';
   }
 
   // ---- simple mode: SVG convolution on the video element ----
@@ -138,7 +138,7 @@
 
   function check() {
     var wantCas = S.enh && S.a > 0 && !S.failed && !S.bypass;
-    if (!wantCas) { if (S.v) disable(); return; }
+    if (!wantCas || S.smoothActive) { if (S.v) disable(); return; }
     if (S.v && !S.v.isConnected) disable();
     var pv = pickVideo();
     if (pv && pv !== S.v) { disable(); enable(pv); }
@@ -196,6 +196,7 @@
       var q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
       var drop = q && q.totalVideoFrames ? 100 * q.droppedVideoFrames / q.totalVideoFrames : 0;
       ST.el.textContent = v.videoWidth + 'x' + v.videoHeight + '  ' + Math.round(ST.frames / dt) + ' fps  dropped ' + drop.toFixed(1) + '%  worst gap ' + Math.round(ST.gap) + ' ms';
+      if (W.__rbSmooth && W.__rbSmooth.on) ST.el.textContent += ' | ' + W.__rbSmooth.status;
       ST.frames = 0; ST.gap = 0; ST.t0 = t;
     }
   }
@@ -203,6 +204,8 @@
 
   S.set = function (a, enh, look, auto, stats) { S.a = a; S.enh = enh; S.look = look; S.auto = auto; S.stats = stats; statsTick(); if (enh) S.failed = false; apply(); };
   S.compare = function (on) { S.bypass = (on === undefined) ? !S.bypass : !!on; apply(); return S.bypass; };
+  S.refresh = apply;
+  S.amountNow = amount;
   W.__rbSharp = S;
   S.timer = setInterval(check, 1000);
   setInterval(sample, 500);

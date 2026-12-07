@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -2055,6 +2055,10 @@ public partial class MainWindow : Window
         AddSlider(c2, "Smoothing (ms) — lower = snappier, higher = smoother", 0, 60, p.Mouse.SmoothingMs, v => p.Mouse.SmoothingMs = v);
         AddSlider(c2, "Flick carry (ms) — fast flicks keep turning until the camera catches up (0 = off)", 0, 500, p.Mouse.FlickCarryMs, v => p.Mouse.FlickCarryMs = v);
         AddCheck(c2, "Invert vertical look", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
+        var rawS = AppSettings.Instance;
+        AddCheck(c2, "Use raw mouse input", rawS.RawMouseInput, v => { rawS.RawMouseInput = v; rawS.Save(); });
+        c2.Children.Add(Label("Reads the mouse's hardware movement directly, so Windows pointer acceleration (\"Enhance pointer precision\") no longer affects aim and no movement is lost. The game still receives it as a right stick. Applies to all profiles; off by default." +
+            (_engine.RawMouseAvailable ? "" : " Raw input could not be started on this PC, so the normal method is used."), 2));
 
 
         // Driving feel (all profiles)

@@ -24,6 +24,8 @@ public class AppSettings
     public ControllerType ControllerType { get; set; } = ControllerType.Xbox;
     public int LockMonitorIndex { get; set; } = -1; // -1 = Auto (active monitor with cursor), 0..N = specific monitor
     public bool AutoSwitchAimOnRightClick { get; set; } = false;
+    /// <summary>Read mouse movement with Windows Raw Input (hardware counts, no pointer acceleration) instead of the hook's cursor position.</summary>
+    public bool RawMouseInput { get; set; } = false;
 
     // Remappable global hotkeys (InputNames key names; empty = disabled)
     public string HotkeyOnFoot { get; set; } = "F1";
@@ -73,6 +75,7 @@ public class AppSettings
     public string StreamProfile { get; set; } = "None";   // None / Vivid / Night / Cinema
     public double StreamSharpen { get; set; } = 0; // 0 = off; 0..100 sharpening on the play.xbox video
     public bool HideStreamStatsStrip { get; set; } = false; // paint over the stream-stats strip at the top of the play.xbox window (only when its stats overlay is on)
+    public bool StreamSmoothing { get; set; } = false; // experimental: interpolate a 30 fps play.xbox stream to 60 fps in the video window (adds about half a source frame of delay)
     public bool AutoScenarioFromPicture { get; set; } = false; // switch On Foot <-> Vehicles with the image classifier (VehicleClassifier)
     public bool RecordScenarioSamples { get; set; } = false; // save ~1 frame/s per scenario (classifier training data)
     public bool WeaponWheelKeys { get; set; } = false;      // number keys 1-8 pick a Loadout wheel slot
