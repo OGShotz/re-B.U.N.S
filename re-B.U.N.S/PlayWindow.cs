@@ -176,7 +176,8 @@ public sealed class PlayWindow : Window
                            .Replace("__ENH__", AppSettings.Instance.StreamSharpenEnhanced ? "true" : "false");
             using (var stream = typeof(PlayWindow).Assembly.GetManifestResourceStream("StreamSmooth.js"))
             using (var reader = new StreamReader(stream!))
-                js += "\n" + reader.ReadToEnd().Replace("__SMOOTH__", AppSettings.Instance.StreamSmoothing ? "true" : "false");
+                js += "\n" + reader.ReadToEnd().Replace("__SMOOTH__", AppSettings.Instance.StreamSmoothing ? "true" : "false")
+                    .Replace("__FORCE30__", AppSettings.Instance.StreamAssume30 ? "true" : "false");
             if (_sharpScriptId != null) _web.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(_sharpScriptId);
             _sharpScriptId = await _web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(js);
             await _web.CoreWebView2.ExecuteScriptAsync(js);

@@ -11,10 +11,10 @@
  * It cooperates with StreamSharpen.js: the CAS sharpening runs in this script's final pass while it is active, and
  * the F9 compare key (showing the original picture) also switches smoothing off.
  */
-(function (ON) {
+(function (ON, FORCE30) {
   'use strict';
   var W = window;
-  if (W.__rbSmooth) { W.__rbSmooth.set(ON); return; }
+  if (W.__rbSmooth) { W.__rbSmooth.set(ON, FORCE30); return; }
 
   var VS = '#version 300 es\nvoid main(){vec2 pos=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(pos*2.0-1.0,0.0,1.0);}';
   var HD = '#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;\nout vec4 o;\n';
@@ -195,7 +195,7 @@
   }
 
   var S = {
-    on: ON, v: null, c: null, gl: null, core: null, active: false, failed: false, slow: false, slowN: 0,
+    on: ON, force30: FORCE30, lastSource: null, v: null, c: null, gl: null, core: null, active: false, failed: false, slow: false, slowN: 0,
     status: 'off', line: '', T: 0, lastNow: 0, slot: 0, prev: -1, pend: -1, showAt: 0, rid: 0, raf: 0, gpu: 0, n: 0
   };
   S.createCore = createCore;
@@ -272,7 +272,7 @@
     return S.detect(S.sample.getImageData(0, 0, 64, 36).data);
   }
 
-  function onFrame(now) {
+  function onFrame(now, metadata) {
     var v = S.v; if (!v) return;
     S.rid = v.requestVideoFrameCallback(onFrame);
     try {
@@ -281,7 +281,18 @@
       if (dt > 1 && dt < 250) S.T = S.T ? S.T * 0.85 + dt * 0.15 : dt;
       var sh = W.__rbSharp, bypass = !!(sh && sh.bypass), T = S.T;
       var paired = false;
-      if (!bypass && !S.slow && T >= 14 && T <= 20 && dt >= 9 && dt <= 25) {
+      var forced = S.force30 && !bypass && !S.slow;
+      var sourceTime = metadata && Number.isFinite(metadata.mediaTime) ? metadata.mediaTime * 1000 : now;
+      if (forced) {
+        // Select one source picture per game tick, even when compression changes both copies.
+        // Media timestamps keep this independent of browser callback jitter.
+        var elapsed = S.lastSource === null ? Infinity : sourceTime - S.lastSource;
+        if (elapsed >= 0 && elapsed < 25) return;
+        S.lastSource = sourceTime;
+        if (elapsed < 0 || elapsed > 100) S.prev = -1;
+        T = 1000 / 30;
+      } else S.lastSource = null;
+      if (!forced && !bypass && !S.slow && T >= 14 && T <= 20 && dt >= 9 && dt <= 25) {
         var cadence = sampleRepeat(v);
         paired = cadence.locked;
         if (paired && cadence.repeat) return;
@@ -292,12 +303,12 @@
       if (!want) {
         if (S.active) deactivate();
         S.status = S.slow ? 'too slow for this graphics card, off' : bypass ? 'showing the original' :
-          T > 0 && T < 26 ? 'stream already runs at about ' + Math.round(1000 / T) + ' fps, nothing to smooth' :
+          T > 0 && T < 26 ? 'receiving ' + Math.round(1000 / T) + ' fps; looking for repeated game frames' :
           T > 50 ? 'stream is too slow or uneven (' + Math.round(1000 / T) + ' fps), off' : 'waiting for the stream';
         return;
       }
       if (!S.active) activate();
-      if (paired && S.lastUnique) dt = now - S.lastUnique;
+      if ((paired || forced) && S.lastUnique) dt = now - S.lastUnique;
       S.lastUnique = now;
       var t0 = performance.now(), slot = S.slot, amt = sharpen();
       S.core.load(slot, v);
@@ -313,7 +324,7 @@
         S.core.finish(); var ms = performance.now() - t0;
         S.gpu = S.gpu ? S.gpu * 0.6 + ms * 0.4 : ms;
         if (S.gpu > T * 0.85) { if (++S.slowN >= 3) S.slow = true; } else S.slowN = 0;
-        S.line = (paired ? 'repeated frames detected, smooth ' : 'smooth ') + Math.round(1000 / T) + '>' + Math.round(2000 / T) + ' fps target  est. +' + Math.round(T / 2) + ' ms  gpu ' + S.gpu.toFixed(1) + ' ms';
+        S.line = (forced ? 'assuming 30 fps game motion, smooth ' : paired ? 'repeated frames detected, smooth ' : 'smooth ') + Math.round(1000 / T) + '>' + Math.round(2000 / T) + ' fps target  est. +' + Math.round(T / 2) + ' ms  gpu ' + S.gpu.toFixed(1) + ' ms';
         S.status = 'on, ' + S.line;
       }
     } catch (e) { fail('draw: ' + e.message); }
@@ -346,6 +357,7 @@
 
   function stop() {
     S.sample = null; S.detect = null;
+    S.lastSource = null;
     var wasActive = S.active;
     try { if (S.v && S.rid) S.v.cancelVideoFrameCallback(S.rid); } catch (e) { }
     try { if (S.raf) cancelAnimationFrame(S.raf); } catch (e) { }
@@ -368,7 +380,12 @@
     else place();
   }
 
-  S.set = function (on) {
+  S.set = function (on, force30) {
+    if (S.force30 !== !!force30) {
+      S.lastSource = null; S.lastUnique = 0; S.prev = -1; S.pend = -1;
+      S.sample = null;
+    }
+    S.force30 = !!force30;
     S.on = !!on;
     if (S.on) { S.failed = false; S.slow = false; S.slowN = 0; }
     ensure();
@@ -377,4 +394,4 @@
   setInterval(ensure, 1000);
   W.__rbSmooth = S;
   ensure();
-})(__SMOOTH__);
+})(__SMOOTH__, __FORCE30__);
