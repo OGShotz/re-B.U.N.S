@@ -229,13 +229,47 @@
   }
 
   function activate() {
-    S.active = true; S.prev = -1; S.pend = -1; S.slot = 0;
+    S.active = true; S.prev = -1; S.pend = -1; S.slot = 0; S.lastUnique = 0;
     S.c.style.display = 'block'; place(); tell(true);
   }
   function deactivate() {
     S.active = false; S.pend = -1; S.line = '';
     if (S.c) S.c.style.display = 'none';
     tell(false);
+  }
+
+  // Look for sustained alternating motion and repeats. A still picture alone is ambiguous.
+  function repeatCadence() {
+    var previous = null, lastRepeat = null, streak = 0, misses = 0, locked = false;
+    return function (pixels) {
+      var changed = 0;
+      if (previous) {
+        for (var i = 0; i < pixels.length; i += 4) {
+          var delta = Math.abs(pixels[i] - previous[i]) + Math.abs(pixels[i+1] - previous[i+1]) + Math.abs(pixels[i+2] - previous[i+2]);
+          if (delta > 12) changed++;
+        }
+      }
+      var repeat = previous !== null && changed <= pixels.length / 400;
+      var alternates = previous !== null && repeat !== lastRepeat;
+      streak = alternates ? streak + 1 : 0;
+      misses = alternates ? 0 : misses + 1;
+      if (streak >= 12) locked = true;
+      if (misses >= 3) locked = false;
+      previous = pixels;
+      lastRepeat = repeat;
+      return { locked: locked, repeat: repeat };
+    };
+  }
+
+  function sampleRepeat(video) {
+    if (!S.sample) {
+      var canvas = document.createElement('canvas');
+      canvas.width = 64; canvas.height = 36;
+      S.sample = canvas.getContext('2d', { willReadFrequently: true });
+      S.detect = repeatCadence();
+    }
+    S.sample.drawImage(video, 0, 0, 64, 36);
+    return S.detect(S.sample.getImageData(0, 0, 64, 36).data);
   }
 
   function onFrame(now) {
@@ -246,6 +280,13 @@
       var dt = S.lastNow ? now - S.lastNow : 0; S.lastNow = now;
       if (dt > 1 && dt < 250) S.T = S.T ? S.T * 0.85 + dt * 0.15 : dt;
       var sh = W.__rbSharp, bypass = !!(sh && sh.bypass), T = S.T;
+      var paired = false;
+      if (!bypass && !S.slow && T >= 14 && T <= 20 && dt >= 9 && dt <= 25) {
+        var cadence = sampleRepeat(v);
+        paired = cadence.locked;
+        if (paired && cadence.repeat) return;
+        if (paired) T *= 2;
+      } else S.sample = null;
       var inRange = T > 0 && (S.active ? (T >= 22 && T <= 60) : (T >= 26 && T <= 50));
       var want = S.on && !bypass && inRange && !S.slow;
       if (!want) {
@@ -256,6 +297,8 @@
         return;
       }
       if (!S.active) activate();
+      if (paired && S.lastUnique) dt = now - S.lastUnique;
+      S.lastUnique = now;
       var t0 = performance.now(), slot = S.slot, amt = sharpen();
       S.core.load(slot, v);
       if (S.prev >= 0 && dt >= 14 && dt <= 70) {
@@ -270,7 +313,7 @@
         S.core.finish(); var ms = performance.now() - t0;
         S.gpu = S.gpu ? S.gpu * 0.6 + ms * 0.4 : ms;
         if (S.gpu > T * 0.85) { if (++S.slowN >= 3) S.slow = true; } else S.slowN = 0;
-        S.line = 'smooth ' + Math.round(1000 / T) + '>' + Math.round(2000 / T) + ' fps target  est. +' + Math.round(T / 2) + ' ms  gpu ' + S.gpu.toFixed(1) + ' ms';
+        S.line = (paired ? 'repeated frames detected, smooth ' : 'smooth ') + Math.round(1000 / T) + '>' + Math.round(2000 / T) + ' fps target  est. +' + Math.round(T / 2) + ' ms  gpu ' + S.gpu.toFixed(1) + ' ms';
         S.status = 'on, ' + S.line;
       }
     } catch (e) { fail('draw: ' + e.message); }
@@ -302,6 +345,7 @@
   }
 
   function stop() {
+    S.sample = null; S.detect = null;
     var wasActive = S.active;
     try { if (S.v && S.rid) S.v.cancelVideoFrameCallback(S.rid); } catch (e) { }
     try { if (S.raf) cancelAnimationFrame(S.raf); } catch (e) { }
