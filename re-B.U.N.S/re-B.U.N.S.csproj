@@ -13,9 +13,9 @@
     <AssemblyName>re-BUNS</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>ReBuns</RootNamespace>
-    <Version>1.9.4.28</Version>
-    <AssemblyVersion>1.9.4.28</AssemblyVersion>
-    <FileVersion>1.9.4.28</FileVersion>
+    <Version>1.9.4.29</Version>
+    <AssemblyVersion>1.9.4.29</AssemblyVersion>
+    <FileVersion>1.9.4.29</FileVersion>
     <Product>re-B.U.N.S</Product>
     <Company>FaZeBuns</Company>
     <Description>re-B.U.N.S - Native Windows Keyboard &amp; Mouse to Xbox Controller Remapper for GTA 6</Description>
@@ -37,6 +37,7 @@
     <!-- Built-in button-prompt icons for the overlay (installed to %AppData% on first run / when updated) -->
     <EmbeddedResource Include="PromptIcons\*.png" LogicalName="PromptIcons/%(Filename)%(Extension)" />
     <!-- On Foot / Vehicle image classifier (VehicleClassifier) -->
+    <EmbeddedResource Include="Hud/map.json" LogicalName="Hud/map.json" />
     <EmbeddedResource Include="Hud/vehicle.onnx" LogicalName="Hud/vehicle.onnx" />
     <EmbeddedResource Include="..\assets\ViGEmBus_Setup.exe" Link="ViGEmBus_Setup.exe" LogicalName="ViGEmBus_Setup.exe" Condition="Exists('..\assets\ViGEmBus_Setup.exe')" />
     <PackageReference Include="Nefarius.ViGEm.Client" Version="1.21.256" />

@@ -186,4 +186,24 @@ Check("Manual D-pad input takes priority over automatic turn signals", () =>
     Require(signals.Step(3000, 0, 0) == 0);
     Require(!new AppSettings().AutoTurnSignals);
 });
+Check("Map controls require consecutive detections and respect the manual override", () =>
+{
+    var map = new MapControls();
+    map.Observe(true, 0); map.Observe(true, 200);
+    Require(!map.Active(200, true));
+    map.Observe(true, 400);
+    Require(map.Active(400, true));
+    map.Toggle(450, true); map.Observe(true, 600);
+    Require(!map.Active(600, true));
+    map.Observe(false, 800); map.Observe(false, 1000); map.Observe(false, 1200);
+    map.Observe(true, 1400); map.Observe(true, 1600); map.Observe(true, 1800);
+    Require(map.Active(1800, true) && !map.Active(3500, true));
+    map.Toggle(3600, false);
+    Require(map.Active(3600, false));
+});
+Check("Bundled map model loads and rejects a blank screen", () =>
+{
+    using var frame = new OpenCvSharp.Mat(144, 256, OpenCvSharp.MatType.CV_8UC4, OpenCvSharp.Scalar.Black);
+    Require(!new MapClassifier().IsMap(frame));
+});
 Console.WriteLine($"{passed} regression checks passed.");

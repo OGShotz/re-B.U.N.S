@@ -127,6 +127,7 @@ public partial class MainWindow
 
         // ---- Automatic scenario switching ----
         c = card("AUTOMATIC SCENARIO SWITCHING");
+        addCheck(c, "Switch mouse pan and zoom on when the game picture shows the map", s.AutoMapControls, v => { s.AutoMapControls = v; s.Save(); });
         addCheck(c, "Switch On Foot ↔ Vehicles from the game picture", s.AutoScenarioFromPicture, v => { s.AutoScenarioFromPicture = v; s.Save(); });
         c.Children.Add(Hint("Checks the game about 5 times a second. Right after F (enter / exit) it switches within a second; otherwise only when it is sure. Menus (pause, map, settings) use On Foot controls and switch back when they close. F1–F4 always work."));
         addCheck(c, "Ignore the stream-stats strip at the top of the play.xbox window", s.HideStreamStatsStrip, v => { s.HideStreamStatsStrip = v; s.Save(); });

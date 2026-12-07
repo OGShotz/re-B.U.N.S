@@ -787,7 +787,7 @@ public sealed class PromptDetector : IDisposable
     // ---- HUD-based On Foot / Vehicles switching ----
     // The frame is read for either the minimap auto-switch or the sample recorder (which turns the auto-switch off:
     // its labels must come from the scenario the player sets).
-    bool HudWanted => (AppSettings.Instance.AutoScenarioFromPicture || AppSettings.Instance.RecordScenarioSamples) && _engine.Running && _engine.Locked;
+    bool HudWanted => (AppSettings.Instance.AutoMapControls || AppSettings.Instance.AutoScenarioFromPicture || AppSettings.Instance.RecordScenarioSamples) && _engine.Running && _engine.Locked;
     // The picture detector replaces the minimap one when both are on.
     static bool PictureSwitchOn => AppSettings.Instance.AutoScenarioFromPicture;
     /// <summary>What the HUD check sees right now ("" when off).</summary>
@@ -795,6 +795,7 @@ public sealed class PromptDetector : IDisposable
         ? $"recording samples ({_rec?.Saved ?? 0} this session)" + (PictureSwitchOn && !string.IsNullOrEmpty(_vc?.Seen) ? $", {_vc.Seen}" : "")
         : (_vc?.Seen ?? "");
     const long SkipAfterEnterExitMs = 3000; // getting in / out frames are ambiguous and often filed under the old scenario
+    readonly MapClassifier _mapClassifier = new();
     VehicleClassifier _vc;
     bool _vcFailed;
 
@@ -814,13 +815,17 @@ public sealed class PromptDetector : IDisposable
             }
             catch (Exception ex) { PromptLog.Write("Sample recording failed", ex); }
         }
-        if (PictureSwitchOn)
+        bool autoMap = AppSettings.Instance.AutoMapControls;
+        if (autoMap || PictureSwitchOn)
         {
+            if (!ReadColor(new Drw.Rectangle(0, 0, _gray.Width, _gray.Height), _fullBgra) || _fullBgra.Empty()) return;
+            if (autoMap) _engine.ObserveMap(_mapClassifier.IsMap(_fullBgra));
+            if (!PictureSwitchOn) return;
             if (_vc == null && !_vcFailed) { _vc = VehicleClassifier.TryCreate(); _vcFailed = _vc == null; }
             if (_vc == null) return;
             try
             {
-                if (ReadColor(new Drw.Rectangle(0, 0, _gray.Width, _gray.Height), _fullBgra) && !_fullBgra.Empty()) _vc.Update(_fullBgra, _engine);
+                _vc.Update(_fullBgra, _engine);
             }
             catch (Exception ex) { PromptLog.Write("Vehicle detector failed", ex); }
             return;
