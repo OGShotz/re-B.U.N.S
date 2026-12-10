@@ -79,8 +79,6 @@ public class AppSettings
     public bool StreamAssume30 { get; set; }
     public bool StreamUpscale { get; set; } = false; // draw the play.xbox video at the screen's resolution with AMD FSR 1
     public bool StreamVsync { get; set; } = true; // show the processed stream in step with the screen (no tearing)
-    public bool StreamTearFix { get; set; } = false; // browser video without zero-copy / hardware overlays; applies when the app restarts
-    public bool StreamSuperRes { get; set; } = false; // leave the video untouched so NVIDIA RTX Video Super Resolution can upscale it
     public bool StreamSmoothing { get; set; } = false; // experimental: interpolate a 30 fps play.xbox stream to 60 fps in the video window (adds about half a source frame of delay)
     public bool AutoMapControls { get; set; }
     public bool AutoScenarioFromPicture { get; set; } = false; // switch On Foot <-> Vehicles with the image classifier (VehicleClassifier)
