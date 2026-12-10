@@ -206,6 +206,7 @@ public partial class MainWindow
         c.Children.Add(presetRow);
         addCheck(c, "Edge-aware sharpening (AMD CAS, like Edge's Clarity Boost) - adds about one frame of delay", s.StreamSharpenEnhanced, v => { s.StreamSharpenEnhanced = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
         addCheck(c, "VSync (stops screen tearing; turn off for slightly less delay)", s.StreamVsync, v => { s.StreamVsync = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
+        addCheck(c, "Tear fix: safer video output (restart re-B.U.N.S to apply)", s.StreamTearFix, v => { s.StreamTearFix = v; s.Save(); });
         addCheck(c, "Smooth 30 fps game motion to 60 fps (experimental, adds display delay)", s.StreamSmoothing, v => { s.StreamSmoothing = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
         addCheck(c, "Assume 30 fps game motion when smoothing (skip repeat detection)", s.StreamAssume30, v => { s.StreamAssume30 = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
         addCheck(c, "Sharpen dark scenes less (compression noise shows most there)", s.StreamAutoSharpen, v => { s.StreamAutoSharpen = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });

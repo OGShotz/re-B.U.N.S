@@ -71,7 +71,9 @@ public sealed class PlayWindow : Window
             {
                 UserDataFolder = UserDataFolder,
                 // The stream must never be slowed because another window (the overlay, the main window) covers part of it
-                AdditionalBrowserArguments = "--disable-features=CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-accelerated-video-decode"
+                AdditionalBrowserArguments = "--disable-features=CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows --ignore-gpu-blocklist --enable-gpu-rasterization --enable-accelerated-video-decode"
+                    // zero-copy and hardware video overlays save a little time but tear on some PCs
+                    + (AppSettings.Instance.StreamTearFix ? " --disable-zero-copy --disable-direct-composition-video-overlays" : " --enable-zero-copy")
             },
         };
         _web.CoreWebView2InitializationCompleted += (_, e) =>
