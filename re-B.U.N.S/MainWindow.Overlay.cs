@@ -220,7 +220,7 @@ public partial class MainWindow
         addSlider(c, "Brightness (−50 … +50, 0 = unchanged)", -50, 50, Math.Clamp(s.StreamBrightness, -50, 50), v => { s.StreamBrightness = v; ApplyPicture(); });
         addSlider(c, "Contrast (−50 … +50)", -50, 50, Math.Clamp(s.StreamContrast, -50, 50), v => { s.StreamContrast = v; ApplyPicture(); });
         addSlider(c, "Colour saturation (−50 … +50)", -50, 50, Math.Clamp(s.StreamSaturation, -50, 50), v => { s.StreamSaturation = v; ApplyPicture(); });
-        addCheck(c, "Show stream stats on the Xbox window (fps, dropped frames, longest gap)", s.StreamStats, v => { s.StreamStats = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
+        addCheck(c, "Show stream stats on the Xbox window (fps, skipped frames, longest gap)", s.StreamStats, v => { s.StreamStats = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
         var cmp = new CheckBox { Content = "Compare: show the original picture (also F9 in the Xbox window)", Foreground = Brushes.White, Margin = new Thickness(0, 8, 0, 2) };
         cmp.Checked += (_, _) => _ = PlayWindow.Current?.CompareAsync(true);
         cmp.Unchecked += (_, _) => _ = PlayWindow.Current?.CompareAsync(false);

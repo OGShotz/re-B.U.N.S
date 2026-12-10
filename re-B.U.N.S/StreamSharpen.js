@@ -279,8 +279,9 @@
     } catch (e) { }
   }
 
-  // ---- stats readout: frame rate, resolution, dropped frames, longest gap between frames in the last second ----
-  var ST = { frames: 0, gap: 0, last: 0, rid: 0, vid: null, el: null, t0: 0 };
+  // ---- stats readout: frame rate, resolution, skipped frames, longest gap between frames in the last second ----
+  // (the video element's own "dropped" count is no use here: with our canvas over it, it reports every frame as dropped)
+  var ST = { skipped: 0, seq: 0, frames: 0, gap: 0, last: 0, rid: 0, vid: null, el: null, t0: 0 };
   function statsOff() {
     if (ST.vid && ST.rid) { try { ST.vid.cancelVideoFrameCallback(ST.rid); } catch (e) { } }
     ST.vid = null; ST.rid = 0;
@@ -291,8 +292,10 @@
     var v = pickVideo(); if (!v) return;
     if (ST.vid !== v) {
       if (ST.vid && ST.rid) { try { ST.vid.cancelVideoFrameCallback(ST.rid); } catch (e) { } }
-      ST.vid = v; ST.frames = 0; ST.gap = 0; ST.last = 0; ST.t0 = performance.now();
-      var cb = function (now) { if (ST.last) ST.gap = Math.max(ST.gap, now - ST.last); ST.last = now; ST.frames++; ST.rid = v.requestVideoFrameCallback(cb); };
+      ST.vid = v; ST.frames = 0; ST.skipped = 0; ST.seq = 0; ST.gap = 0; ST.last = 0; ST.t0 = performance.now();
+      var cb = function (now, md) { if (ST.last) ST.gap = Math.max(ST.gap, now - ST.last); ST.last = now; ST.frames++;
+        // presentedFrames goes up by one per frame; a bigger step means frames went by without being drawn
+        if (md && md.presentedFrames) { if (ST.seq) ST.skipped += Math.max(0, md.presentedFrames - ST.seq - 1); ST.seq = md.presentedFrames; } ST.rid = v.requestVideoFrameCallback(cb); };
       ST.rid = v.requestVideoFrameCallback(cb);
     }
     if (!ST.el) {
@@ -302,13 +305,12 @@
     }
     var t = performance.now(), dt = (t - ST.t0) / 1000;
     if (dt >= 1) {
-      var q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
-      var drop = q && q.totalVideoFrames ? 100 * q.droppedVideoFrames / q.totalVideoFrames : 0;
-      ST.el.textContent = v.videoWidth + 'x' + v.videoHeight + '  ' + Math.round(ST.frames / dt) + ' fps  dropped ' + drop.toFixed(1) + '%  worst gap ' + Math.round(ST.gap) + ' ms';
+      var skip = ST.frames + ST.skipped ? 100 * ST.skipped / (ST.frames + ST.skipped) : 0;
+      ST.el.textContent = v.videoWidth + 'x' + v.videoHeight + '  ' + Math.round(ST.frames / dt) + ' fps  skipped ' + skip.toFixed(1) + '%  worst gap ' + Math.round(ST.gap) + ' ms';
       var drawn = S.up && !S.bypass && (S.smoothActive ? document.getElementById('rb-smooth') : S.c);
       if (drawn) ST.el.textContent += '  shown at ' + drawn.width + 'x' + drawn.height;
       if (W.__rbSmooth && W.__rbSmooth.on) ST.el.textContent += ' | ' + W.__rbSmooth.status;
-      ST.frames = 0; ST.gap = 0; ST.t0 = t;
+      ST.frames = 0; ST.skipped = 0; ST.gap = 0; ST.t0 = t;
     }
   }
   setInterval(statsTick, 500);
