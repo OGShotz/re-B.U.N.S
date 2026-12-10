@@ -111,7 +111,7 @@
   function createCore(gl, w, h, tune) {
     var T = tune || TUNE;
     if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('float render targets unavailable');
-    var vs = compile(gl, gl.VERTEX_SHADER, VS), progs = {};
+    var vs = compile(gl, gl.VERTEX_SHADER, VS), progs = {}, fsr = null;
     function prog(name) {
       if (progs[name]) return progs[name];
       var p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, FS[name])); gl.linkProgram(p);
@@ -180,7 +180,16 @@
       },
       /** Draws the in-between frame ('interp') or the real frame in a slot ('frame') to the canvas, sharpened by sharp (0..1). */
       show: function (kind, slot, sharp) {
-        run('present', null, [['uSrc', kind === 'interp' ? interp.t : frames[slot].t]], function (o) {
+        var tex = kind === 'interp' ? interp.t : frames[slot].t, c = gl.canvas, sh = W.__rbSharp, out = null;
+        if (sh && sh.up && !sh.bypass && S.v && S.v.videoWidth === w) out = sh.outSize(S.v);
+        var cw = out && out.up ? out.w : w, ch = out && out.up ? out.h : h;
+        if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
+        if (out && out.up) {
+          if (!fsr) fsr = sh.createUpscaler(gl);
+          fsr.run(tex, w, h, cw, ch, sharp || 0);
+          return;
+        }
+        run('present', null, [['uSrc', tex]], function (o) {
           gl.uniform2f(U(o, 'uSize'), w, h); gl.uniform1f(U(o, 'uSharp'), sharp || 0); gl.uniform1f(U(o, 'uFlip'), 1);
         });
       },
@@ -218,7 +227,7 @@
   // sharpening strength (0..1) for the CAS in the final pass; the simple filter is a CSS filter on the canvas instead
   function sharpen() {
     var sh = W.__rbSharp;
-    if (!sh || !sh.enh || sh.failed || sh.bypass || !sh.amountNow) return 0;
+    if (!sh || !(sh.enh || sh.up) || sh.failed || sh.bypass || !sh.amountNow) return 0;
     return Math.min(1, sh.amountNow());
   }
 

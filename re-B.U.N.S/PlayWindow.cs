@@ -173,7 +173,8 @@ public sealed class PlayWindow : Window
                            .Replace("__LOOK__", LookFilter())
                            .Replace("__AUTO__", AppSettings.Instance.StreamAutoSharpen ? "true" : "false")
                            .Replace("__STATS__", AppSettings.Instance.StreamStats ? "true" : "false")
-                           .Replace("__ENH__", AppSettings.Instance.StreamSharpenEnhanced ? "true" : "false");
+                           .Replace("__ENH__", AppSettings.Instance.StreamSharpenEnhanced ? "true" : "false")
+                           .Replace("__UP__", AppSettings.Instance.StreamUpscale ? "true" : "false");
             using (var stream = typeof(PlayWindow).Assembly.GetManifestResourceStream("StreamSmooth.js"))
             using (var reader = new StreamReader(stream!))
                 js += "\n" + reader.ReadToEnd().Replace("__SMOOTH__", AppSettings.Instance.StreamSmoothing ? "true" : "false")
@@ -181,7 +182,7 @@ public sealed class PlayWindow : Window
             if (_sharpScriptId != null) _web.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(_sharpScriptId);
             _sharpScriptId = await _web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(js);
             await _web.CoreWebView2.ExecuteScriptAsync(js);
-            if (a > 0)
+            if (a > 0 || AppSettings.Instance.StreamUpscale)
             {
                 await System.Threading.Tasks.Task.Delay(4000); // the video may not have started yet
                 string res = await _web.CoreWebView2.ExecuteScriptAsync("window.__rbSharp?window.__rbSharp.status:'script not active'");

@@ -1,14 +1,15 @@
 /* Stream picture for the play.xbox video. Injected by PlayWindow.ApplySharpenAsync (__A__ = 0..1 sharpening strength, __ENH__ = true/false,
- * __LOOK__ = CSS filter for brightness/contrast/saturation, __AUTO__ = ease sharpening off in dark scenes).
+ * __LOOK__ = CSS filter for brightness/contrast/saturation, __AUTO__ = ease sharpening off in dark scenes,
+ * __UP__ = true to upscale to the screen's resolution with FSR 1).
  *
  * Enhanced mode = AMD FidelityFX Contrast Adaptive Sharpening in WebGL2, drawn on a canvas over the <video>
  * (the same idea as Edge's Clarity Boost). The shader and the canvas-over-video approach follow Better xCloud
  * (https://github.com/redphx/better-xcloud, MIT License, Copyright (c) redphx), whose "Clarity Boost" CAS filter
  * is the reference for this port. Simple mode = a 3x3 SVG convolution on the video itself (no extra frame of delay).
  */
-(function (A, ENH, LOOK, AUTO, STATS) {
+(function (A, ENH, LOOK, AUTO, STATS, UP) {
   var W = window;
-  if (W.__rbSharp) { W.__rbSharp.set(A, ENH, LOOK, AUTO, STATS); return; }
+  if (W.__rbSharp) { W.__rbSharp.set(A, ENH, LOOK, AUTO, STATS, UP); return; }
 
   var VS = '#version 300 es\nvoid main(){vec2 pos=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(pos*2.0-1.0,0.0,1.0);}';
   var FS = '#version 300 es\n' +
@@ -30,7 +31,7 @@
     ' vec3 outc=clamp(((b+d+f+h)*w+e)*rw,0.0,1.0);\n' +
     ' fragColor=vec4(mix(e,outc,sharpenFactor),1.0);}';
 
-  var S = { a: A, enh: ENH, look: LOOK, auto: AUTO, stats: STATS, k: 1, bypass: false, simpleOn: false, v: null, c: null, gl: null, u: {}, rid: 0, status: 'off', failed: false, timer: 0 };
+  var S = { a: A, enh: ENH, look: LOOK, auto: AUTO, stats: STATS, up: UP, k: 1, bypass: false, simpleOn: false, v: null, c: null, gl: null, u: {}, rid: 0, status: 'off', failed: false, timer: 0 };
 
   // ---- shared: CSS filter on the video (simple sharpening + colour look) ----
   function amount() { return S.bypass ? 0 : S.a * (S.auto ? S.k : 1); }
@@ -74,26 +75,131 @@
     return s;
   }
 
+  // ---- upscaler: AMD FidelityFX Super Resolution 1.0 (EASU edge-aware upscale, then RCAS sharpening).
+  // Ported to GLSL ES from ffx_fsr1.h (MIT License, Copyright (c) 2021 Advanced Micro Devices, Inc.).
+  var HD = '#version 300 es\nprecision highp float;precision highp sampler2D;\nout vec4 o;\n';
+  var EASU = HD + [
+    'uniform sampler2D uSrc;uniform vec2 uIn;uniform vec2 uOut;',
+    'vec3 T(ivec2 p){return texelFetch(uSrc,clamp(p,ivec2(0),ivec2(uIn)-1),0).rgb;}',
+    'float L(vec3 c){return c.g+0.5*(c.r+c.b);}',
+    'void S(inout vec2 dir,inout float len,float w,float a,float b,float c,float d,float e){',
+    ' float lx=max(abs(d-c),abs(c-b));float dx=d-b;dir.x+=dx*w;',
+    ' lx=clamp(abs(dx)/max(lx,1e-5),0.0,1.0);len+=lx*lx*w;',
+    ' float ly=max(abs(e-c),abs(c-a));float dy=e-a;dir.y+=dy*w;',
+    ' ly=clamp(abs(dy)/max(ly,1e-5),0.0,1.0);len+=ly*ly*w;}',
+    'void A(inout vec3 aC,inout float aW,vec2 off,vec2 dir,vec2 len,float lob,float clp,vec3 c){',
+    ' vec2 v=vec2(off.x*dir.x+off.y*dir.y,off.y*dir.x-off.x*dir.y)*len;',
+    ' float d2=min(dot(v,v),clp);float wB=0.4*d2-1.0;float wA=lob*d2-1.0;wB*=wB;wA*=wA;',
+    ' float w=(1.5625*wB-0.5625)*wA;aC+=c*w;aW+=w;}',
+    'void main(){',
+    ' vec2 pp=gl_FragCoord.xy*uIn/uOut-0.5;vec2 fp=floor(pp);pp-=fp;ivec2 p=ivec2(fp);',
+    ' vec3 b=T(p+ivec2(0,-1)),c=T(p+ivec2(1,-1)),e=T(p+ivec2(-1,0)),f=T(p),g=T(p+ivec2(1,0)),h=T(p+ivec2(2,0));',
+    ' vec3 i=T(p+ivec2(-1,1)),j=T(p+ivec2(0,1)),k=T(p+ivec2(1,1)),l=T(p+ivec2(2,1)),n=T(p+ivec2(0,2)),q=T(p+ivec2(1,2));',
+    ' float bL=L(b),cL=L(c),eL=L(e),fL=L(f),gL=L(g),hL=L(h),iL=L(i),jL=L(j),kL=L(k),lL=L(l),nL=L(n),qL=L(q);',
+    ' vec2 dir=vec2(0.0);float len=0.0;',
+    ' S(dir,len,(1.0-pp.x)*(1.0-pp.y),bL,eL,fL,gL,jL);',
+    ' S(dir,len,pp.x*(1.0-pp.y),cL,fL,gL,hL,kL);',
+    ' S(dir,len,(1.0-pp.x)*pp.y,fL,iL,jL,kL,nL);',
+    ' S(dir,len,pp.x*pp.y,gL,jL,kL,lL,qL);',
+    ' float r=dot(dir,dir);bool z=r<1.0/32768.0;r=z?1.0:inversesqrt(r);if(z)dir.x=1.0;dir*=r;',
+    ' len*=0.5;len*=len;',
+    ' float st=dot(dir,dir)/max(abs(dir.x),abs(dir.y));',
+    ' vec2 len2=vec2(1.0+(st-1.0)*len,1.0-0.5*len);',
+    ' float lob=0.5-0.29*len;float clp=1.0/lob;',
+    ' vec3 mn=min(min(f,g),min(j,k));vec3 mx=max(max(f,g),max(j,k));',
+    ' vec3 aC=vec3(0.0);float aW=0.0;',
+    ' A(aC,aW,vec2(0,-1)-pp,dir,len2,lob,clp,b);A(aC,aW,vec2(1,-1)-pp,dir,len2,lob,clp,c);',
+    ' A(aC,aW,vec2(-1,1)-pp,dir,len2,lob,clp,i);A(aC,aW,vec2(0,1)-pp,dir,len2,lob,clp,j);',
+    ' A(aC,aW,vec2(0,0)-pp,dir,len2,lob,clp,f);A(aC,aW,vec2(-1,0)-pp,dir,len2,lob,clp,e);',
+    ' A(aC,aW,vec2(1,1)-pp,dir,len2,lob,clp,k);A(aC,aW,vec2(2,1)-pp,dir,len2,lob,clp,l);',
+    ' A(aC,aW,vec2(2,0)-pp,dir,len2,lob,clp,h);A(aC,aW,vec2(1,0)-pp,dir,len2,lob,clp,g);',
+    ' A(aC,aW,vec2(1,2)-pp,dir,len2,lob,clp,q);A(aC,aW,vec2(0,2)-pp,dir,len2,lob,clp,n);',
+    ' o=vec4(clamp(aC/aW,mn,mx),1.0);}'].join('\n');
+  // RCAS also flips the picture the right way up for the canvas
+  var RCAS = HD + [
+    'uniform sampler2D uSrc;uniform vec2 uOut;uniform float uSharp;',
+    'vec3 T(ivec2 p){return texelFetch(uSrc,clamp(p,ivec2(0),ivec2(uOut)-1),0).rgb;}',
+    'float L(vec3 c){return c.g+0.5*(c.r+c.b);}',
+    'void main(){ivec2 p=ivec2(gl_FragCoord.x,uOut.y-gl_FragCoord.y);',
+    ' vec3 b=T(p+ivec2(0,-1)),d=T(p+ivec2(-1,0)),e=T(p),f=T(p+ivec2(1,0)),h=T(p+ivec2(0,1));',
+    ' float bL=L(b),dL=L(d),eL=L(e),fL=L(f),hL=L(h);',
+    ' float range=max(max(max(bL,dL),max(fL,hL)),eL)-min(min(min(bL,dL),min(fL,hL)),eL);',
+    ' float nz=clamp(abs(0.25*(bL+dL+fL+hL)-eL)/max(range,1e-5),0.0,1.0);nz=1.0-0.5*nz;',
+    ' vec3 mn=min(min(b,d),min(f,h));vec3 mx=max(max(b,d),max(f,h));',
+    ' vec3 hitMin=min(mn,e)/max(4.0*mx,vec3(1e-5));',
+    ' vec3 hitMax=(1.0-max(mx,e))/min(4.0*mn-4.0,vec3(-1e-5));',
+    ' vec3 lr=max(-hitMin,hitMax);',
+    ' float lobe=max(-0.1875,min(max(lr.r,max(lr.g,lr.b)),0.0))*uSharp*nz;',
+    ' o=vec4((lobe*(b+d+f+h)+e)/(4.0*lobe+1.0),1.0);}'].join('\n');
+
+  /** FSR for one WebGL2 context: run(texture with the picture's top row first, its size, output size, sharpening 0..1). */
+  function createUpscaler(gl) {
+    var vs = compile(gl, gl.VERTEX_SHADER, VS);
+    function prog(src) {
+      var p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, src)); gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      return p;
+    }
+    var pe = prog(EASU), pr = prog(RCAS), mid = null, fb = gl.createFramebuffer(), mw = 0, mh = 0;
+    var eIn = gl.getUniformLocation(pe, 'uIn'), eOut = gl.getUniformLocation(pe, 'uOut');
+    var rOut = gl.getUniformLocation(pr, 'uOut'), rSharp = gl.getUniformLocation(pr, 'uSharp');
+    return {
+      run: function (tex, sw, sh, dw, dh, sharp) {
+        gl.activeTexture(gl.TEXTURE0);
+        if (dw !== mw || dh !== mh) {
+          if (mid) gl.deleteTexture(mid);
+          mid = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, mid);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, dw, dh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, mid, 0);
+          mw = dw; mh = dh;
+        }
+        gl.viewport(0, 0, dw, dh);
+        gl.useProgram(pe); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.uniform2f(eIn, sw, sh); gl.uniform2f(eOut, dw, dh); gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.useProgram(pr); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_2D, mid);
+        gl.uniform2f(rOut, dw, dh); gl.uniform1f(rSharp, sharp); gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+    };
+  }
+
+  /** The size to draw at: the video's on-screen size in real screen pixels. up = false when that is no bigger than the stream. */
+  function outSize(v) {
+    var vw = v.videoWidth, vh = v.videoHeight, r = v.getBoundingClientRect(), dpr = W.devicePixelRatio || 1;
+    var fit = getComputedStyle(v).objectFit || 'contain';
+    var kx = r.width * dpr / vw, ky = r.height * dpr / vh;
+    var k = fit === 'cover' ? Math.max(kx, ky) : Math.min(kx, ky);
+    k = Math.min(k, 4096 / Math.max(vw, vh));
+    if (!(k > 1.02)) return { up: false, w: vw, h: vh };
+    return { up: true, w: Math.round(vw * k), h: Math.round(vh * k) };
+  }
+
   function place() {
-    var v = S.v, c = S.c; if (!v || !c) return;
+    var v = S.v, c = S.c; if (!v || !c) return null;
     var r = v.getBoundingClientRect();
     c.style.left = r.left + 'px'; c.style.top = r.top + 'px'; c.style.width = r.width + 'px'; c.style.height = r.height + 'px';
-    if (c.width !== v.videoWidth || c.height !== v.videoHeight) {
-      c.width = v.videoWidth; c.height = v.videoHeight;
-      S.gl.viewport(0, 0, c.width, c.height);
-      S.gl.uniform2f(S.u.iResolution, c.width, c.height);
-      S.gl.uniform2f(S.u.texelSize, 1 / c.width, 1 / c.height);
-    }
+    var o = S.up ? outSize(v) : { up: false, w: v.videoWidth, h: v.videoHeight };
+    if (c.width !== o.w || c.height !== o.h) { c.width = o.w; c.height = o.h; }
+    return o;
   }
 
   function draw() {
     var v = S.v; if (!v || !S.gl) return;
     try {
-      place();
-      var gl = S.gl;
-      gl.uniform1f(S.u.sharpenFactor, Math.min(2, amount() * 2) / 2);
+      var o = place(), gl = S.gl, sharp = Math.min(1, amount()), vw = v.videoWidth, vh = v.videoHeight;
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, S.tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, v);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (o.up) {
+        if (!S.fsr) S.fsr = createUpscaler(gl);
+        S.fsr.run(S.tex, vw, vh, o.w, o.h, sharp);
+        S.status = 'FSR upscale ' + vw + 'x' + vh + ' to ' + o.w + 'x' + o.h;
+      } else {
+        gl.useProgram(S.cas); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, o.w, o.h);
+        gl.uniform2f(S.u.iResolution, o.w, o.h); gl.uniform2f(S.u.texelSize, 1 / vw, 1 / vh);
+        gl.uniform1f(S.u.sharpenFactor, sharp);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        S.status = 'CAS on ' + vw + 'x' + vh;
+      }
     } catch (e) { fail('draw: ' + e.message); return; }
     S.rid = v.requestVideoFrameCallback(draw);
   }
@@ -112,14 +218,13 @@
       gl.useProgram(p);
       S.u = { iResolution: gl.getUniformLocation(p, 'iResolution'), texelSize: gl.getUniformLocation(p, 'texelSize'), sharpenFactor: gl.getUniformLocation(p, 'sharpenFactor') };
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      S.cas = p; S.fsr = null; S.tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, S.tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.uniform1i(gl.getUniformLocation(p, 'data'), 0);
       v.insertAdjacentElement('afterend', c);
       S.v = v; S.c = c; S.gl = gl;
-      gl.viewport(0, 0, c.width, c.height);
-      gl.uniform2f(S.u.iResolution, c.width, c.height); gl.uniform2f(S.u.texelSize, 1 / c.width, 1 / c.height);
       S.status = 'CAS on ' + v.videoWidth + 'x' + v.videoHeight;
       S.rid = v.requestVideoFrameCallback(draw);
     } catch (e) { fail('setup: ' + e.message); }
@@ -128,7 +233,7 @@
   function disable() {
     try { if (S.v && S.rid) S.v.cancelVideoFrameCallback(S.rid); } catch (e) { }
     if (S.c) { try { S.gl && S.gl.getExtension('WEBGL_lose_context') && S.gl.getExtension('WEBGL_lose_context').loseContext(); } catch (e) { } S.c.remove(); }
-    S.v = null; S.c = null; S.gl = null; S.rid = 0;
+    S.v = null; S.c = null; S.gl = null; S.rid = 0; S.cas = null; S.fsr = null; S.tex = null;
   }
 
   function fail(msg) {
@@ -136,8 +241,11 @@
     simple(S.a > 0 && !S.bypass);
   }
 
+  // the canvas is needed for edge-aware sharpening and for upscaling
+  function wantCanvas() { return ((S.enh && S.a > 0) || S.up) && !S.failed && !S.bypass; }
+
   function check() {
-    var wantCas = S.enh && S.a > 0 && !S.failed && !S.bypass;
+    var wantCas = wantCanvas();
     if (!wantCas || S.smoothActive) { if (S.v) disable(); return; }
     if (S.v && !S.v.isConnected) disable();
     var pv = pickVideo();
@@ -145,10 +253,10 @@
   }
 
   function apply() {
-    var wantCas = S.enh && S.a > 0 && !S.failed && !S.bypass;
+    var wantCas = wantCanvas();
     simple(S.a > 0 && !S.bypass && !wantCas);
     if (!wantCas && S.v) disable();
-    S.status = S.bypass ? 'showing the original' : S.a <= 0 ? 'off' : wantCas ? (S.v ? S.status : 'waiting for the video') : (S.failed ? S.status : 'simple filter');
+    S.status = S.bypass ? 'showing the original' : S.a <= 0 && !S.up ? 'off' : wantCas ? (S.v ? S.status : 'waiting for the video') : (S.failed ? S.status : 'simple filter');
     styleFor();
     check();
   }
@@ -196,13 +304,17 @@
       var q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
       var drop = q && q.totalVideoFrames ? 100 * q.droppedVideoFrames / q.totalVideoFrames : 0;
       ST.el.textContent = v.videoWidth + 'x' + v.videoHeight + '  ' + Math.round(ST.frames / dt) + ' fps  dropped ' + drop.toFixed(1) + '%  worst gap ' + Math.round(ST.gap) + ' ms';
+      var drawn = S.up && !S.bypass && (S.smoothActive ? document.getElementById('rb-smooth') : S.c);
+      if (drawn) ST.el.textContent += '  shown at ' + drawn.width + 'x' + drawn.height;
       if (W.__rbSmooth && W.__rbSmooth.on) ST.el.textContent += ' | ' + W.__rbSmooth.status;
       ST.frames = 0; ST.gap = 0; ST.t0 = t;
     }
   }
   setInterval(statsTick, 500);
 
-  S.set = function (a, enh, look, auto, stats) { S.a = a; S.enh = enh; S.look = look; S.auto = auto; S.stats = stats; statsTick(); if (enh) S.failed = false; apply(); };
+  S.set = function (a, enh, look, auto, stats, up) { S.a = a; S.enh = enh; S.look = look; S.auto = auto; S.stats = stats; S.up = up; statsTick(); if (enh || up) S.failed = false; apply(); };
+  S.createUpscaler = createUpscaler;
+  S.outSize = outSize;
   S.compare = function (on) { S.bypass = (on === undefined) ? !S.bypass : !!on; apply(); return S.bypass; };
   S.refresh = apply;
   S.amountNow = amount;
@@ -211,4 +323,4 @@
   setInterval(sample, 500);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply); else apply();
   Object.defineProperty(S, 'report', { get: function () { return S.status; } });
-})(__A__, __ENH__, '__LOOK__', __AUTO__, __STATS__);
+})(__A__, __ENH__, '__LOOK__', __AUTO__, __STATS__, __UP__);
