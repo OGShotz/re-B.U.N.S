@@ -1,15 +1,16 @@
 /* Stream picture for the play.xbox video. Injected by PlayWindow.ApplySharpenAsync (__A__ = 0..1 sharpening strength, __ENH__ = true/false,
  * __LOOK__ = CSS filter for brightness/contrast/saturation, __AUTO__ = ease sharpening off in dark scenes,
- * __UP__ = true to upscale to the screen's resolution with FSR 1).
+ * __UP__ = true to upscale to the screen's resolution with FSR 1,
+ * __VSYNC__ = true to show the canvas in step with the screen: no tearing, slightly more delay).
  *
  * Enhanced mode = AMD FidelityFX Contrast Adaptive Sharpening in WebGL2, drawn on a canvas over the <video>
  * (the same idea as Edge's Clarity Boost). The shader and the canvas-over-video approach follow Better xCloud
  * (https://github.com/redphx/better-xcloud, MIT License, Copyright (c) redphx), whose "Clarity Boost" CAS filter
  * is the reference for this port. Simple mode = a 3x3 SVG convolution on the video itself (no extra frame of delay).
  */
-(function (A, ENH, LOOK, AUTO, STATS, UP) {
+(function (A, ENH, LOOK, AUTO, STATS, UP, VSYNC) {
   var W = window;
-  if (W.__rbSharp) { W.__rbSharp.set(A, ENH, LOOK, AUTO, STATS, UP); return; }
+  if (W.__rbSharp) { W.__rbSharp.set(A, ENH, LOOK, AUTO, STATS, UP, VSYNC); return; }
 
   var VS = '#version 300 es\nvoid main(){vec2 pos=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(pos*2.0-1.0,0.0,1.0);}';
   var FS = '#version 300 es\n' +
@@ -31,7 +32,7 @@
     ' vec3 outc=clamp(((b+d+f+h)*w+e)*rw,0.0,1.0);\n' +
     ' fragColor=vec4(mix(e,outc,sharpenFactor),1.0);}';
 
-  var S = { a: A, enh: ENH, look: LOOK, auto: AUTO, stats: STATS, up: UP, k: 1, bypass: false, simpleOn: false, v: null, c: null, gl: null, u: {}, rid: 0, status: 'off', failed: false, timer: 0 };
+  var S = { a: A, enh: ENH, look: LOOK, auto: AUTO, stats: STATS, up: UP, vsync: VSYNC, k: 1, bypass: false, simpleOn: false, v: null, c: null, gl: null, u: {}, rid: 0, status: 'off', failed: false, timer: 0 };
 
   // ---- shared: CSS filter on the video (simple sharpening + colour look) ----
   function amount() { return S.bypass ? 0 : S.a * (S.auto ? S.k : 1); }
@@ -209,7 +210,7 @@
       var c = document.createElement('canvas');
       c.id = 'rb-cas'; c.width = v.videoWidth; c.height = v.videoHeight;
       c.style.cssText = 'position:fixed;pointer-events:none;object-fit:' + (getComputedStyle(v).objectFit || 'contain') + ';';
-      var gl = c.getContext('webgl2', { antialias: false, alpha: false, depth: false, desynchronized: true, preserveDrawingBuffer: false, stencil: false, powerPreference: 'high-performance' });
+      var gl = c.getContext('webgl2', { antialias: false, alpha: false, depth: false, desynchronized: !S.vsync, preserveDrawingBuffer: false, stencil: false, powerPreference: 'high-performance' });
       if (!gl) throw new Error('no WebGL2');
       var p = gl.createProgram();
       gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, VS)); gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, FS));
@@ -312,7 +313,8 @@
   }
   setInterval(statsTick, 500);
 
-  S.set = function (a, enh, look, auto, stats, up) { S.a = a; S.enh = enh; S.look = look; S.auto = auto; S.stats = stats; S.up = up; statsTick(); if (enh || up) S.failed = false; apply(); };
+  S.set = function (a, enh, look, auto, stats, up, vsync) { if (S.vsync !== vsync) { S.vsync = vsync; disable(); } // a canvas keeps the mode it was made with
+    S.a = a; S.enh = enh; S.look = look; S.auto = auto; S.stats = stats; S.up = up; statsTick(); if (enh || up) S.failed = false; apply(); };
   S.createUpscaler = createUpscaler;
   S.outSize = outSize;
   S.compare = function (on) { S.bypass = (on === undefined) ? !S.bypass : !!on; apply(); return S.bypass; };
@@ -323,4 +325,4 @@
   setInterval(sample, 500);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply); else apply();
   Object.defineProperty(S, 'report', { get: function () { return S.status; } });
-})(__A__, __ENH__, '__LOOK__', __AUTO__, __STATS__, __UP__);
+})(__A__, __ENH__, '__LOOK__', __AUTO__, __STATS__, __UP__, __VSYNC__);

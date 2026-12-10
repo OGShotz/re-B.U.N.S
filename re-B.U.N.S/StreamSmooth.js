@@ -352,7 +352,8 @@
       var c = document.createElement('canvas');
       c.id = 'rb-smooth'; c.width = v.videoWidth; c.height = v.videoHeight;
       c.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:' + (getComputedStyle(v).objectFit || 'contain') + ';';
-      var gl = c.getContext('webgl2', { antialias: false, alpha: false, depth: false, desynchronized: true, preserveDrawingBuffer: false, stencil: false, powerPreference: 'high-performance' });
+      S.vsync = !W.__rbSharp || W.__rbSharp.vsync !== false;
+      var gl = c.getContext('webgl2', { antialias: false, alpha: false, depth: false, desynchronized: !S.vsync, preserveDrawingBuffer: false, stencil: false, powerPreference: 'high-performance' });
       if (!gl) throw new Error('no WebGL2');
       c.addEventListener('webglcontextlost', function (e) { e.preventDefault(); if (S.c === c) fail('graphics context lost'); });
       S.core = createCore(gl, v.videoWidth, v.videoHeight);
@@ -385,6 +386,7 @@
   function ensure() {
     if (!S.on || S.failed) { if (S.v) stop(); if (!S.on) S.status = 'off'; return; }
     if (S.v && !S.v.isConnected) stop();
+    if (S.v && W.__rbSharp && S.vsync !== (W.__rbSharp.vsync !== false)) stop(); // remake the canvas in the new mode
     if (!S.v) { var pv = pickVideo(); if (pv) start(pv); else S.status = 'waiting for the video'; }
     else place();
   }

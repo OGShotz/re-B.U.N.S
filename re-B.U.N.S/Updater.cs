@@ -78,6 +78,7 @@ public class AppSettings
     public bool HideStreamStatsStrip { get; set; } = false; // paint over the stream-stats strip at the top of the play.xbox window (only when its stats overlay is on)
     public bool StreamAssume30 { get; set; }
     public bool StreamUpscale { get; set; } = false; // draw the play.xbox video at the screen's resolution with AMD FSR 1
+    public bool StreamVsync { get; set; } = true; // show the processed stream in step with the screen (no tearing)
     public bool StreamSmoothing { get; set; } = false; // experimental: interpolate a 30 fps play.xbox stream to 60 fps in the video window (adds about half a source frame of delay)
     public bool AutoMapControls { get; set; }
     public bool AutoScenarioFromPicture { get; set; } = false; // switch On Foot <-> Vehicles with the image classifier (VehicleClassifier)
