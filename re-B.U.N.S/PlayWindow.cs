@@ -73,7 +73,9 @@ public sealed class PlayWindow : Window
                 // The stream must never be slowed because another window (the overlay, the main window) covers part of it
                 AdditionalBrowserArguments = "--disable-features=CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows --ignore-gpu-blocklist --enable-gpu-rasterization --enable-accelerated-video-decode"
                     // zero-copy and hardware video overlays save a little time but tear on some PCs
-                    + (AppSettings.Instance.StreamTearFix ? " --disable-zero-copy --disable-direct-composition-video-overlays" : " --enable-zero-copy")
+                    + (AppSettings.Instance.StreamTearFix && !AppSettings.Instance.StreamSuperRes ? " --disable-zero-copy --disable-direct-composition-video-overlays" : " --enable-zero-copy")
+                    // NVIDIA RTX Video Super Resolution works on the browser's hardware video overlay
+                    + (AppSettings.Instance.StreamSuperRes ? " --enable-features=NvidiaVpSuperResolution" : "")
             },
         };
         _web.CoreWebView2InitializationCompleted += (_, e) =>
@@ -167,25 +169,27 @@ public sealed class PlayWindow : Window
         try
         {
             if (_web?.CoreWebView2 == null) return;
-            double a = Math.Clamp(AppSettings.Instance.StreamSharpen, 0, 100) / 100.0;
+            // Super Resolution only works on the untouched video, so every filter and canvas stays off while it is on
+            bool vsr = AppSettings.Instance.StreamSuperRes;
+            double a = vsr ? 0 : Math.Clamp(AppSettings.Instance.StreamSharpen, 0, 100) / 100.0;
             string tpl;
             using (var st = typeof(PlayWindow).Assembly.GetManifestResourceStream("StreamSharpen.js"))
             using (var rd = new StreamReader(st!)) tpl = rd.ReadToEnd();
             string js = tpl.Replace("__A__", a.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture))
-                           .Replace("__LOOK__", LookFilter())
+                           .Replace("__LOOK__", vsr ? "" : LookFilter())
                            .Replace("__AUTO__", AppSettings.Instance.StreamAutoSharpen ? "true" : "false")
-                           .Replace("__STATS__", AppSettings.Instance.StreamStats ? "true" : "false")
+                           .Replace("__STATS__", AppSettings.Instance.StreamStats && !vsr ? "true" : "false")
                            .Replace("__ENH__", AppSettings.Instance.StreamSharpenEnhanced ? "true" : "false")
-                           .Replace("__UP__", AppSettings.Instance.StreamUpscale ? "true" : "false")
+                           .Replace("__UP__", AppSettings.Instance.StreamUpscale && !vsr ? "true" : "false")
                            .Replace("__VSYNC__", AppSettings.Instance.StreamVsync ? "true" : "false");
             using (var stream = typeof(PlayWindow).Assembly.GetManifestResourceStream("StreamSmooth.js"))
             using (var reader = new StreamReader(stream!))
-                js += "\n" + reader.ReadToEnd().Replace("__SMOOTH__", AppSettings.Instance.StreamSmoothing ? "true" : "false")
+                js += "\n" + reader.ReadToEnd().Replace("__SMOOTH__", AppSettings.Instance.StreamSmoothing && !vsr ? "true" : "false")
                     .Replace("__FORCE30__", AppSettings.Instance.StreamAssume30 ? "true" : "false");
             if (_sharpScriptId != null) _web.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(_sharpScriptId);
             _sharpScriptId = await _web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(js);
             await _web.CoreWebView2.ExecuteScriptAsync(js);
-            if (a > 0 || AppSettings.Instance.StreamUpscale)
+            if (a > 0 || (AppSettings.Instance.StreamUpscale && !vsr))
             {
                 await System.Threading.Tasks.Task.Delay(4000); // the video may not have started yet
                 string res = await _web.CoreWebView2.ExecuteScriptAsync("window.__rbSharp?window.__rbSharp.status:'script not active'");

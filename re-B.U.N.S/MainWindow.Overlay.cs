@@ -191,6 +191,8 @@ public partial class MainWindow
 
         c = card("XBOX STREAM PICTURE");
         void ApplyPicture() { _ovSaveTimer?.Stop(); _ovSaveTimer?.Start(); _ = PlayWindow.Current?.ApplySharpenAsync(); }
+        addCheck(c, "NVIDIA Super Resolution mode (RTX cards)", s.StreamSuperRes, v => { s.StreamSuperRes = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
+        c.Children.Add(Hint("Leaves the video untouched so NVIDIA's own upscaler can work on it. While ticked, FSR, sharpening, smoothing, colour look, stats and the tear fix are all paused. Also turn on Super Resolution in the NVIDIA App, then restart re-B.U.N.S."));
         addCheck(c, "Upscale to my screen's resolution (AMD FSR 1) - for 1440p and 4K monitors", s.StreamUpscale, v => { s.StreamUpscale = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
         c.Children.Add(Hint("Redraws the stream at your screen's full resolution with cleaner edges than the browser's normal stretch. The sharpening slider below sets how crisp it is. Make the Xbox window full screen to get the full size."));
         addSlider(c, "Sharpening for the play.xbox window (0 = off; 30-50 is a good start)", 0, 100, Math.Clamp(s.StreamSharpen, 0, 100), v => { s.StreamSharpen = v; ApplyPicture(); });
